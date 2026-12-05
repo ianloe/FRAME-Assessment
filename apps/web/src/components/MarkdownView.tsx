@@ -5,7 +5,9 @@ export function MarkdownView({ content }: { content: string }) {
   return (
     <div className="space-y-3 text-sm leading-relaxed text-slate-800 dark:text-slate-200">
       <ReactMarkdown
+        disallowedElements={['img']}
         components={{
+          img: () => null,
           h1: ({ children }) => (
             <h1 className="mt-4 text-lg font-bold text-[#1e3a5f] dark:text-blue-300">{children}</h1>
           ),

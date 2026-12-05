@@ -220,6 +220,23 @@ export async function authenticateRequest(request: FastifyRequest, reply: Fastif
     stepUpVerifiedAt: session.stepUpVerifiedAt,
     scopes
   };
+
+  if (user.mustChangePassword) {
+    const reqPath = request.url.split('?')[0];
+    const allowedWhileMustChange =
+      reqPath === '/api/auth/me' ||
+      reqPath === '/api/auth/logout' ||
+      reqPath === '/api/auth/password/change' ||
+      reqPath.startsWith('/api/auth/mfa/') ||
+      reqPath.startsWith('/api/auth/passkey/register/') ||
+      reqPath.startsWith('/api/auth/step-up/');
+    if (!allowedWhileMustChange) {
+      return reply.code(403).send({
+        error: 'You must change your password before accessing the platform',
+        code: 'PASSWORD_CHANGE_REQUIRED'
+      });
+    }
+  }
 }
 
 export async function requireFullAuth(request: FastifyRequest, reply: FastifyReply) {
@@ -228,6 +245,13 @@ export async function requireFullAuth(request: FastifyRequest, reply: FastifyRep
 
   const policy = await getSetting<SecurityPolicy>('security_policy', DEFAULT_SECURITY_POLICY);
   const mfaMandatory = policy.mfaRequiredForAll || request.auth.role === 'admin';
+
+  if (request.auth.hasMfaEnrolled && !request.auth.mfaVerified) {
+    return reply.code(403).send({
+      error: 'Multi-factor authentication verification required before accessing application data',
+      code: 'MFA_VERIFICATION_REQUIRED'
+    });
+  }
 
   if (mfaMandatory && (!request.auth.hasMfaEnrolled || !request.auth.mfaVerified)) {
     return reply.code(403).send({
@@ -254,6 +278,32 @@ export async function requireStepUp(request: FastifyRequest, reply: FastifyReply
   if (!verifiedAt || Date.now() - verifiedAt.getTime() > windowMs) {
     return reply.code(403).send({
       error: 'Step-up re-authentication required for this sensitive action',
+      code: 'STEP_UP_REQUIRED'
+    });
+  }
+}
+
+export async function requireMfaEnrolmentAuth(request: FastifyRequest, reply: FastifyReply) {
+  await authenticateRequest(request, reply);
+  if (reply.sent || !request.auth) return;
+
+  if (!request.auth.hasMfaEnrolled) {
+    return;
+  }
+
+  if (!request.auth.mfaVerified) {
+    return reply.code(403).send({
+      error: 'Multi-factor authentication verification required before modifying MFA factors',
+      code: 'MFA_VERIFICATION_REQUIRED'
+    });
+  }
+
+  const policy = await getSetting<SecurityPolicy>('security_policy', DEFAULT_SECURITY_POLICY);
+  const verifiedAt = request.auth.stepUpVerifiedAt;
+  const windowMs = policy.stepUpWindowMinutes * 60 * 1000;
+  if (!verifiedAt || Date.now() - verifiedAt.getTime() > windowMs) {
+    return reply.code(403).send({
+      error: 'Step-up re-authentication required to modify MFA factors',
       code: 'STEP_UP_REQUIRED'
     });
   }

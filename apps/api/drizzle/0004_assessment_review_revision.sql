@@ -1,0 +1,1 @@
+ALTER TABLE "assessments" ADD COLUMN "review_revision" integer DEFAULT 1 NOT NULL;

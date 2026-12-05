@@ -52,6 +52,8 @@ export const users = pgTable(
     mustChangePassword: boolean('must_change_password').notNull().default(false),
     failedLoginAttempts: integer('failed_login_attempts').notNull().default(0),
     lockedUntil: timestamp('locked_until', { withTimezone: true }),
+    failedMfaAttempts: integer('failed_mfa_attempts').notNull().default(0),
+    mfaLockedUntil: timestamp('mfa_locked_until', { withTimezone: true }),
     lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
@@ -174,6 +176,10 @@ export const totpSecrets = pgTable('totp_secrets', {
   encryptedSecret: text('encrypted_secret').notNull(),
   keyVersion: text('key_version').notNull().default('v1'),
   verified: boolean('verified').notNull().default(false),
+  lastUsedTimeStep: integer('last_used_timestep'),
+  pendingEncryptedSecret: text('pending_encrypted_secret'),
+  pendingKeyVersion: text('pending_key_version'),
+  pendingCreatedAt: timestamp('pending_created_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
 });
@@ -318,6 +324,7 @@ export const assessments = pgTable(
     dimensionScoresJson: jsonb('dimension_scores_json'),
     narrativeSummary: text('narrative_summary').notNull().default(''),
     version: integer('version').notNull().default(1),
+    reviewRevision: integer('review_revision').notNull().default(1),
     approvedSnapshotJson: jsonb('approved_snapshot_json'),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
     isDemo: boolean('is_demo').notNull().default(false),
@@ -568,6 +575,7 @@ export const auditLogs = pgTable(
     afterJson: jsonb('after_json'),
     prevHash: text('prev_hash').notNull(),
     rowHash: text('row_hash').notNull(),
+    hashVersion: integer('hash_version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   (table) => [

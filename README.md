@@ -26,26 +26,31 @@ A production-quality, multi-user enterprise AI governance assessment, review, an
    ```
    Edit `.env` to set `SESSION_SECRET`, `TOTP_ENCRYPTION_KEYS`, and optionally `ADMIN_PASSWORD` (if omitted, a single-use 72-hour setup link is printed to the `api` container logs on first boot).
 
-2. Start all services (`db`, `mailhog`, `api`, `web`):
+2. Start all services:
+   For production:
    ```bash
    docker compose up --build
+   ```
+   For local development with MailHog (bound to `127.0.0.1:8025`):
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
    ```
 
 3. Open the application:
    - Web UI (PWA): `http://localhost:8088`
    - OpenAPI / Swagger Docs: `http://localhost:8088/api/docs`
-   - MailHog (local SMTP inbox): `http://localhost:8025`
+   - MailHog (local development override only): `http://127.0.0.1:8025`
 
 4. Optional Demo Dataset:
-   Set `SEED_DEMO=true` in `.env` (or pass `SEED_DEMO=true docker compose up --build`) to seed a demo organisation, three AI systems, sample assessments, actions, and demo accounts (`user@frame.local`, `reviewer@frame.local`, `auditor@frame.local` with password `DemoFrame2026!ChangeMe`, forced to change on login).
+   Set `SEED_DEMO=true` in `.env` (or pass `SEED_DEMO=true docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build`) in development to seed a demo organisation, three AI systems, sample assessments, actions, and demo accounts.
 
 ## Email & MailHog (Local Development)
 
-`docker-compose.yml` includes **MailHog**, a local SMTP testing server:
+`docker-compose.dev.yml` adds **MailHog**, a local SMTP testing server bound to `127.0.0.1`:
 - **Purpose**: Captures all outgoing emails sent by the `api` service (user invitation links, password resets, and governance notifications) so no real emails leave your machine during local development or testing.
-- **SMTP Endpoint**: `mailhog:1025` (configured automatically in `docker-compose.yml`).
-- **Web Inbox**: Open `http://localhost:8025` in your browser to read captured emails and click invitation/reset links.
-- **Production**: Point `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM` in `.env` to your real SMTP provider (such as Amazon SES, Postmark, or Microsoft 365). Note that Admins can also create users directly with an initial password in **Administration -> Users & Invitations** without sending email.
+- **SMTP Endpoint**: `mailhog:1025` (configured automatically when using `docker-compose.dev.yml`).
+- **Web Inbox**: Open `http://127.0.0.1:8025` in your browser to read captured emails and click invitation/reset links.
+- **Production**: Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_REQUIRE_TLS`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM` in `.env` for your real SMTP provider (such as Amazon SES, Postmark, or Microsoft 365). In production, TLS is required (`SMTP_SECURE=true` for implicit TLS on port 465, or `SMTP_REQUIRE_TLS=true` for STARTTLS on port 587). Note that Admins can also create users directly with an initial password in **Administration -> Users & Invitations** without sending email.
 
 ## Architecture Overview
 

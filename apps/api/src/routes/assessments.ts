@@ -5,15 +5,61 @@ import { db, schema } from '../db/index.js';
 import {
   CreateAssessmentSchema,
   DEFAULT_SCORING_CONFIG,
+  HttpUrlSchema,
   ReviewDecisionSchema,
   UpsertResponseSchema,
   calculateAssessmentScore,
   type ScoringConfig
 } from '@frame/shared';
 import { isEntityInScope } from '../services/scope.js';
+import { questionBelongsToQuestionnaire } from '../services/ownership.js';
 import { writeAuditLog } from '../services/audit.js';
 import { storageProvider } from '../services/storage.js';
 import { assertPermission, requireFullAuth } from '../middleware/auth.js';
+
+const LOCKED_ASSESSMENT_STATUSES = new Set(['submitted', 'in_review', 'approved', 'archived']);
+
+async function isAssessmentContributor(
+  assessmentId: string,
+  assessorId: string | null,
+  userId: string
+): Promise<boolean> {
+  if (assessorId === userId) return true;
+
+  const [resp] = await db
+    .select({ id: schema.responses.id })
+    .from(schema.responses)
+    .where(and(eq(schema.responses.assessmentId, assessmentId), eq(schema.responses.responderId, userId)))
+    .limit(1);
+  if (resp) return true;
+
+  const [hist] = await db
+    .select({ id: schema.responseHistory.id })
+    .from(schema.responseHistory)
+    .where(and(eq(schema.responseHistory.assessmentId, assessmentId), eq(schema.responseHistory.changedBy, userId)))
+    .limit(1);
+  if (hist) return true;
+
+  const [ev] = await db
+    .select({ id: schema.evidence.id })
+    .from(schema.evidence)
+    .where(and(eq(schema.evidence.assessmentId, assessmentId), eq(schema.evidence.uploadedBy, userId)))
+    .limit(1);
+  if (ev) return true;
+
+  const [submittedBy] = await db
+    .select({ id: schema.reviewRecords.id })
+    .from(schema.reviewRecords)
+    .where(
+      and(
+        eq(schema.reviewRecords.assessmentId, assessmentId),
+        eq(schema.reviewRecords.reviewerId, userId),
+        eq(schema.reviewRecords.decision, 'submitted')
+      )
+    )
+    .limit(1);
+  return Boolean(submittedBy);
+}
 
 async function loadAssessmentBundle(assessmentId: string) {
   const [assessment] = await db
@@ -196,9 +242,44 @@ export async function assessmentRoutes(app: FastifyInstance) {
         .where(eq(schema.responses.assessmentId, bundle.assessment.clonedFromId));
     }
 
-    const users = await db
+    const allUsers = await db
       .select({ id: schema.users.id, name: schema.users.name, role: schema.users.role })
       .from(schema.users);
+
+    let users = allUsers;
+    if (auth.role !== 'admin') {
+      const referencedIds = new Set<string>();
+      if (bundle.assessment.assessorId) referencedIds.add(bundle.assessment.assessorId);
+      if (bundle.assessment.reviewerId) referencedIds.add(bundle.assessment.reviewerId);
+      for (const r of bundle.responses) {
+        if (r.responderId) referencedIds.add(r.responderId);
+      }
+      for (const c of commentRows) {
+        if (c.authorId) referencedIds.add(c.authorId);
+      }
+      for (const rev of reviewRows) {
+        if (rev.reviewerId) referencedIds.add(rev.reviewerId);
+      }
+
+      const scopeRows = await db.select().from(schema.userScopes);
+      const scopesByUser = new Map<string, typeof scopeRows>();
+      for (const sc of scopeRows) {
+        const list = scopesByUser.get(sc.userId) ?? [];
+        list.push(sc);
+        scopesByUser.set(sc.userId, list);
+      }
+
+      users = allUsers.filter((u) => {
+        if (referencedIds.has(u.id)) return true;
+        if (u.role === 'admin') return false;
+        const uScopes = scopesByUser.get(u.id) ?? [];
+        return isEntityInScope(u.role as 'user' | 'auditor', uScopes, {
+          organisationId: bundle.aiSystem.organisationId,
+          businessUnitId: bundle.aiSystem.businessUnitId,
+          aiSystemId: bundle.aiSystem.id
+        });
+      });
+    }
 
     return {
       ...bundle,
@@ -349,8 +430,14 @@ export async function assessmentRoutes(app: FastifyInstance) {
     });
     if (!assertPermission(request, reply, 'assessment:answer', { inScope })) return;
 
-    if (bundle.assessment.status === 'approved' || bundle.assessment.status === 'archived') {
-      return reply.code(400).send({ error: 'Approved or archived assessments are locked' });
+    if (LOCKED_ASSESSMENT_STATUSES.has(bundle.assessment.status)) {
+      return reply.code(400).send({
+        error: 'Assessment is locked while submitted, in review, approved, or archived'
+      });
+    }
+
+    if (!(await questionBelongsToQuestionnaire(body.questionId, bundle.assessment.questionnaireVersionId))) {
+      return reply.code(400).send({ error: 'Question does not belong to this assessment questionnaire' });
     }
 
     const [existing] = await db
@@ -429,6 +516,7 @@ export async function assessmentRoutes(app: FastifyInstance) {
           status: nextStatus,
           overallScore: updatedBundle.scoreResult.overallScore,
           dimensionScoresJson: updatedBundle.scoreResult.dimensions,
+          reviewRevision: updatedBundle.assessment.reviewRevision + 1,
           updatedAt: new Date()
         })
         .where(eq(schema.assessments.id, id));
@@ -519,6 +607,7 @@ export async function assessmentRoutes(app: FastifyInstance) {
         narrativeSummary: narrativeSummary ?? bundle.assessment.narrativeSummary,
         overallScore: bundle.scoreResult.overallScore,
         dimensionScoresJson: bundle.scoreResult.dimensions,
+        reviewRevision: bundle.assessment.reviewRevision + 1,
         updatedAt: new Date()
       })
       .where(eq(schema.assessments.id, id))
@@ -559,7 +648,11 @@ export async function assessmentRoutes(app: FastifyInstance) {
       aiSystemId: bundle.aiSystem.id
     });
 
-    const isOwnerOrAuthor = bundle.assessment.assessorId === auth.userId;
+    const isOwnerOrAuthor = await isAssessmentContributor(
+      id,
+      bundle.assessment.assessorId,
+      auth.userId
+    );
     if (
       !assertPermission(request, reply, 'assessment:review', {
         inScope,
@@ -573,6 +666,16 @@ export async function assessmentRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Assessment must be submitted before review' });
     }
 
+    if (
+      body.expectedRevision !== undefined &&
+      body.expectedRevision !== bundle.assessment.reviewRevision
+    ) {
+      return reply.code(409).send({
+        error: 'Assessment was modified since it was opened for review. Refresh before submitting your decision.',
+        currentRevision: bundle.assessment.reviewRevision
+      });
+    }
+
     const now = new Date();
     const isApproved = body.decision === 'approved';
     const snapshot = isApproved
@@ -580,7 +683,8 @@ export async function assessmentRoutes(app: FastifyInstance) {
           score: bundle.scoreResult,
           responses: bundle.responses,
           approvedBy: auth.name,
-          approvedAt: now.toISOString()
+          approvedAt: now.toISOString(),
+          reviewRevision: bundle.assessment.reviewRevision
         }
       : bundle.assessment.approvedSnapshotJson;
 
@@ -593,8 +697,19 @@ export async function assessmentRoutes(app: FastifyInstance) {
         approvedSnapshotJson: snapshot,
         updatedAt: now
       })
-      .where(eq(schema.assessments.id, id))
+      .where(
+        and(
+          eq(schema.assessments.id, id),
+          eq(schema.assessments.reviewRevision, bundle.assessment.reviewRevision)
+        )
+      )
       .returning();
+
+    if (!updated) {
+      return reply.code(409).send({
+        error: 'Assessment was modified concurrently during review. Refresh and try again.'
+      });
+    }
 
     await db.insert(schema.reviewRecords).values({
       assessmentId: id,
@@ -685,6 +800,21 @@ export async function assessmentRoutes(app: FastifyInstance) {
     });
     if (!assertPermission(request, reply, 'assessment:answer', { inScope })) return;
 
+    if (!(await questionBelongsToQuestionnaire(body.questionId, bundle.assessment.questionnaireVersionId))) {
+      return reply.code(400).send({ error: 'Question does not belong to this assessment questionnaire' });
+    }
+
+    if (body.parentId) {
+      const [parentComment] = await db
+        .select({ id: schema.comments.id })
+        .from(schema.comments)
+        .where(and(eq(schema.comments.id, body.parentId), eq(schema.comments.assessmentId, id)))
+        .limit(1);
+      if (!parentComment) {
+        return reply.code(400).send({ error: 'Parent comment does not belong to this assessment' });
+      }
+    }
+
     const [comment] = await db
       .insert(schema.comments)
       .values({
@@ -719,7 +849,7 @@ export async function assessmentRoutes(app: FastifyInstance) {
         title: z.string().trim().min(2).max(200),
         description: z.string().max(1000).default(''),
         evidenceType: z.string().default('other'),
-        url: z.string().url(),
+        url: HttpUrlSchema,
         expiresAt: z.string().nullable().optional()
       })
       .parse(request.body);
@@ -733,6 +863,23 @@ export async function assessmentRoutes(app: FastifyInstance) {
       aiSystemId: bundle.aiSystem.id
     });
     if (!assertPermission(request, reply, 'assessment:answer', { inScope })) return;
+
+    if (LOCKED_ASSESSMENT_STATUSES.has(bundle.assessment.status)) {
+      return reply.code(400).send({
+        error: 'Assessment is locked while submitted, in review, approved, or archived'
+      });
+    }
+
+    if (body.responseId) {
+      const [respRow] = await db
+        .select({ id: schema.responses.id })
+        .from(schema.responses)
+        .where(and(eq(schema.responses.id, body.responseId), eq(schema.responses.assessmentId, id)))
+        .limit(1);
+      if (!respRow) {
+        return reply.code(400).send({ error: 'Response does not belong to this assessment' });
+      }
+    }
 
     const [ev] = await db
       .insert(schema.evidence)
@@ -749,6 +896,11 @@ export async function assessmentRoutes(app: FastifyInstance) {
         uploadedBy: auth.userId
       })
       .returning();
+
+    await db
+      .update(schema.assessments)
+      .set({ reviewRevision: bundle.assessment.reviewRevision + 1, updatedAt: new Date() })
+      .where(eq(schema.assessments.id, id));
 
     await writeAuditLog({
       actorId: auth.userId,
@@ -777,6 +929,12 @@ export async function assessmentRoutes(app: FastifyInstance) {
     });
     if (!assertPermission(request, reply, 'assessment:answer', { inScope })) return;
 
+    if (LOCKED_ASSESSMENT_STATUSES.has(bundle.assessment.status)) {
+      return reply.code(400).send({
+        error: 'Assessment is locked while submitted, in review, approved, or archived'
+      });
+    }
+
     const filePart = await request.file();
     if (!filePart) {
       return reply.code(400).send({ error: 'No file uploaded' });
@@ -788,6 +946,16 @@ export async function assessmentRoutes(app: FastifyInstance) {
     const description = fields.description?.value || '';
     const evidenceType = fields.evidenceType?.value || 'other';
     const responseId = fields.responseId?.value || null;
+    if (responseId) {
+      const [respRow] = await db
+        .select({ id: schema.responses.id })
+        .from(schema.responses)
+        .where(and(eq(schema.responses.id, responseId), eq(schema.responses.assessmentId, id)))
+        .limit(1);
+      if (!respRow) {
+        return reply.code(400).send({ error: 'Response does not belong to this assessment' });
+      }
+    }
 
     const stored = await storageProvider.save(buffer, filePart.filename, filePart.mimetype);
 
@@ -809,6 +977,11 @@ export async function assessmentRoutes(app: FastifyInstance) {
         uploadedBy: auth.userId
       })
       .returning();
+
+    await db
+      .update(schema.assessments)
+      .set({ reviewRevision: bundle.assessment.reviewRevision + 1, updatedAt: new Date() })
+      .where(eq(schema.assessments.id, id));
 
     await writeAuditLog({
       actorId: auth.userId,

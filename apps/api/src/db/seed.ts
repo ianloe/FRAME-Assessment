@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { fileURLToPath } from 'node:url';
 import { db, pool, schema } from './index.js';
@@ -129,15 +131,25 @@ export async function runSeed() {
         tokenHash: sha256Hex(rawToken),
         expiresAt
       });
+      fs.mkdirSync(config.uploadDir, { recursive: true });
+      const bootstrapFile = path.join(config.uploadDir, 'bootstrap-admin-invite.txt');
+      fs.writeFileSync(
+        bootstrapFile,
+        `FIRST-RUN ADMIN SETUP LINK (valid 72 hours, single use):\n${config.appBaseUrl}/accept-invite?token=${rawToken}\n`,
+        { mode: 0o600 }
+      );
       console.log('================================================================');
-      console.log('FIRST-RUN ADMIN SETUP TOKEN (valid 72 hours, single use):');
-      console.log(`${config.appBaseUrl}/accept-invite?token=${rawToken}`);
+      console.log(`FIRST-RUN ADMIN SETUP TOKEN written to ${bootstrapFile} (mode 0600)`);
       console.log('================================================================');
     }
   }
 
-  // 4. Optional Demo Dataset (only when SEED_DEMO=true)
+  // 4. Optional Demo Dataset (only when SEED_DEMO=true and never in production)
   if (config.seedDemo) {
+    if (config.nodeEnv === 'production') {
+      throw new Error('Refusing to run demo seeding (SEED_DEMO=true) in production');
+    }
+
     const [existingDemoOrg] = await db
       .select()
       .from(schema.organisations)
@@ -172,14 +184,17 @@ export async function runSeed() {
         })
         .returning();
 
-      const demoPassHash = await hashPassword('DemoFrame2026!ChangeMe');
+      const genDemoPass = () => `Demo!${generateOpaqueToken(12)}a1`;
+      const demoUserPass = genDemoPass();
+      const demoReviewerPass = genDemoPass();
+      const demoAuditorPass = genDemoPass();
 
       const [demoUser] = await db
         .insert(schema.users)
         .values({
           name: 'Alex Tan (Demo Assessor)',
           email: 'user@frame.local',
-          passwordHash: demoPassHash,
+          passwordHash: await hashPassword(demoUserPass),
           role: 'user',
           isReviewer: false,
           isActive: true,
@@ -192,7 +207,7 @@ export async function runSeed() {
         .values({
           name: 'Priya Nair (Demo Reviewer)',
           email: 'reviewer@frame.local',
-          passwordHash: demoPassHash,
+          passwordHash: await hashPassword(demoReviewerPass),
           role: 'user',
           isReviewer: true,
           isActive: true,
@@ -205,13 +220,20 @@ export async function runSeed() {
         .values({
           name: 'Marcus Lim (Demo Auditor)',
           email: 'auditor@frame.local',
-          passwordHash: demoPassHash,
+          passwordHash: await hashPassword(demoAuditorPass),
           role: 'auditor',
           isReviewer: false,
           isActive: true,
           mustChangePassword: true
         })
         .returning();
+
+      console.log('================================================================');
+      console.log('DEMO ACCOUNTS SEEDED (temporary passwords, must change on login):');
+      console.log(`  user@frame.local     : ${demoUserPass}`);
+      console.log(`  reviewer@frame.local : ${demoReviewerPass}`);
+      console.log(`  auditor@frame.local  : ${demoAuditorPass}`);
+      console.log('================================================================');
 
       for (const u of [demoUser, demoReviewer, demoAuditor]) {
         await db.insert(schema.userScopes).values({

@@ -15,6 +15,34 @@
       "when": 1795435039579,
       "tag": "0001_old_red_wolf",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796445619950,
+      "tag": "0002_totp_pending_secret",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796446559281,
+      "tag": "0003_mfa_lockout_and_totp_replay",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796447143429,
+      "tag": "0004_assessment_review_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796448994289,
+      "tag": "0005_audit_log_hash_version",
+      "breakpoints": true
     }
   ]
 }

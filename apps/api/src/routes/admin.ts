@@ -17,6 +17,8 @@ import {
   sha256Hex
 } from '../services/crypto.js';
 import { verifyAuditLogChain, writeAuditLog } from '../services/audit.js';
+import { questionBelongsToQuestionnaire } from '../services/ownership.js';
+import { isEntityInScope } from '../services/scope.js';
 import { emailProvider } from '../services/email.js';
 import {
   DEFAULT_BRANDING_SETTINGS,
@@ -288,6 +290,16 @@ export async function adminRoutes(app: FastifyInstance) {
       for (const sysId of body.aiSystemIds) {
         await tx.insert(schema.userScopes).values({ userId: inserted.id, aiSystemId: sysId });
       }
+      await tx
+        .update(schema.invitations)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(schema.invitations.email, body.email.toLowerCase()),
+            isNull(schema.invitations.acceptedAt),
+            isNull(schema.invitations.revokedAt)
+          )
+        );
       return inserted;
     });
 
@@ -411,11 +423,33 @@ export async function adminRoutes(app: FastifyInstance) {
       }
     }
 
+    if (body.password) {
+      const now = new Date();
+      await db
+        .update(schema.sessions)
+        .set({ revokedAt: now })
+        .where(and(eq(schema.sessions.userId, id), isNull(schema.sessions.revokedAt)));
+      await db
+        .update(schema.passwordResetTokens)
+        .set({ usedAt: now })
+        .where(and(eq(schema.passwordResetTokens.userId, id), isNull(schema.passwordResetTokens.usedAt)));
+    }
+
     if (body.isActive === false) {
       await db
         .update(schema.sessions)
         .set({ revokedAt: new Date() })
         .where(eq(schema.sessions.userId, id));
+      await db
+        .update(schema.invitations)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(schema.invitations.email, updated.email.toLowerCase()),
+            isNull(schema.invitations.acceptedAt),
+            isNull(schema.invitations.revokedAt)
+          )
+        );
     }
 
     await writeAuditLog({
@@ -499,10 +533,21 @@ export async function adminRoutes(app: FastifyInstance) {
   app.post('/api/admin/users/:id/force-password-reset', { preHandler: requireFullAuth }, async (request, reply) => {
     if (!assertPermission(request, reply, 'users:manage')) return;
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    await db
-      .update(schema.users)
-      .set({ mustChangePassword: true, updatedAt: new Date() })
-      .where(eq(schema.users.id, id));
+    const now = new Date();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(schema.users)
+        .set({ mustChangePassword: true, updatedAt: now })
+        .where(eq(schema.users.id, id));
+      await tx
+        .update(schema.sessions)
+        .set({ revokedAt: now })
+        .where(and(eq(schema.sessions.userId, id), isNull(schema.sessions.revokedAt)));
+      await tx
+        .update(schema.passwordResetTokens)
+        .set({ usedAt: now })
+        .where(and(eq(schema.passwordResetTokens.userId, id), isNull(schema.passwordResetTokens.usedAt)));
+    });
     await writeAuditLog({
       actorId: request.auth!.userId,
       actorRole: request.auth!.role,
@@ -538,7 +583,19 @@ export async function adminRoutes(app: FastifyInstance) {
       }
     }
 
-    await db.delete(schema.users).where(eq(schema.users.id, id));
+    await db.transaction(async (tx) => {
+      await tx
+        .update(schema.invitations)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(schema.invitations.email, target.email.toLowerCase()),
+            isNull(schema.invitations.acceptedAt),
+            isNull(schema.invitations.revokedAt)
+          )
+        );
+      await tx.delete(schema.users).where(eq(schema.users.id, id));
+    });
 
     await writeAuditLog({
       actorId: request.auth!.userId,
@@ -786,9 +843,32 @@ export async function adminRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Published questionnaire versions are immutable' });
     }
 
+    const ScoringConfigSchema = z
+      .object({
+        aggregationMethod: z.literal('weighted_mean'),
+        weakestLinkCapEnabled: z.boolean(),
+        weakestLinkMaxDelta: z.number().min(0).max(4),
+        rationaleRequiredAboveRating: z.number().int().min(1).max(4),
+        defaultTargetMaturityLevel: z.number().min(1).max(4),
+        bands: z
+          .array(
+            z
+              .object({
+                minScore: z.number().min(0).max(4),
+                maxScore: z.number().min(0).max(4),
+                label: z.string().trim().min(1).max(200),
+                guidance: z.string().trim().max(4000)
+              })
+              .strict()
+          )
+          .min(1)
+          .max(10)
+      })
+      .strict();
+
     const body = z
       .object({
-        scoringConfigJson: z.any().optional(),
+        scoringConfigJson: ScoringConfigSchema.optional(),
         questionUpdates: z
           .array(
             z.object({
@@ -810,6 +890,12 @@ export async function adminRoutes(app: FastifyInstance) {
     }
 
     for (const qUpdate of body.questionUpdates ?? []) {
+      if (!(await questionBelongsToQuestionnaire(qUpdate.id, id))) {
+        return reply.code(400).send({ error: 'Question does not belong to this draft questionnaire' });
+      }
+    }
+
+    for (const qUpdate of body.questionUpdates ?? []) {
       await db
         .update(schema.questions)
         .set({
@@ -819,6 +905,20 @@ export async function adminRoutes(app: FastifyInstance) {
         })
         .where(eq(schema.questions.id, qUpdate.id));
     }
+
+    await writeAuditLog({
+      actorId: request.auth!.userId,
+      actorRole: request.auth!.role,
+      action: 'questionnaire.update',
+      entityType: 'questionnaire_version',
+      entityId: id,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'] ?? '',
+      afterJson: {
+        updatedScoringConfig: Boolean(body.scoringConfigJson),
+        updatedQuestionCount: body.questionUpdates?.length ?? 0
+      }
+    });
 
     return { ok: true };
   });
@@ -866,21 +966,71 @@ export async function adminRoutes(app: FastifyInstance) {
       })
       .parse(request.query);
 
-    const canViewAll = auth.role === 'admin' || auth.role === 'auditor';
-    const rows = canViewAll
-      ? await db
-          .select()
-          .from(schema.auditLogs)
-          .orderBy(desc(schema.auditLogs.seq))
-          .limit(query.limit)
-          .offset(query.offset)
-      : await db
-          .select()
-          .from(schema.auditLogs)
-          .where(eq(schema.auditLogs.actorId, auth.userId))
-          .orderBy(desc(schema.auditLogs.seq))
-          .limit(query.limit)
-          .offset(query.offset);
+    let rows;
+    if (auth.role === 'admin') {
+      rows = await db
+        .select()
+        .from(schema.auditLogs)
+        .orderBy(desc(schema.auditLogs.seq))
+        .limit(query.limit)
+        .offset(query.offset);
+    } else if (auth.role === 'auditor') {
+      const systems = await db
+        .select({
+          id: schema.aiSystems.id,
+          organisationId: schema.aiSystems.organisationId,
+          businessUnitId: schema.aiSystems.businessUnitId
+        })
+        .from(schema.aiSystems);
+      const inScopeSysIds = new Set(
+        systems
+          .filter((s) =>
+            isEntityInScope('auditor', auth.scopes, {
+              organisationId: s.organisationId,
+              businessUnitId: s.businessUnitId,
+              aiSystemId: s.id
+            })
+          )
+          .map((s) => s.id)
+      );
+      const assessments = await db
+        .select({ id: schema.assessments.id, aiSystemId: schema.assessments.aiSystemId })
+        .from(schema.assessments);
+      const inScopeAssessmentIds = new Set(
+        assessments.filter((a) => inScopeSysIds.has(a.aiSystemId)).map((a) => a.id)
+      );
+      const inScopeOrgIds = new Set(
+        auth.scopes.map((s) => s.organisationId).filter((v): v is string => Boolean(v))
+      );
+      const inScopeBuIds = new Set(
+        auth.scopes.map((s) => s.businessUnitId).filter((v): v is string => Boolean(v))
+      );
+
+      const allRecent = await db
+        .select()
+        .from(schema.auditLogs)
+        .orderBy(desc(schema.auditLogs.seq))
+        .limit(Math.max(query.limit * 5, 500));
+
+      rows = allRecent
+        .filter((r) => {
+          if (r.actorId === auth.userId) return true;
+          if (r.entityType === 'ai_system' && inScopeSysIds.has(r.entityId)) return true;
+          if (r.entityType === 'assessment' && inScopeAssessmentIds.has(r.entityId)) return true;
+          if (r.entityType === 'organisation' && inScopeOrgIds.has(r.entityId)) return true;
+          if (r.entityType === 'business_unit' && inScopeBuIds.has(r.entityId)) return true;
+          return false;
+        })
+        .slice(query.offset, query.offset + query.limit);
+    } else {
+      rows = await db
+        .select()
+        .from(schema.auditLogs)
+        .where(eq(schema.auditLogs.actorId, auth.userId))
+        .orderBy(desc(schema.auditLogs.seq))
+        .limit(query.limit)
+        .offset(query.offset);
+    }
 
     const filtered = rows.filter((r) => {
       if (query.entityType && r.entityType !== query.entityType) return false;

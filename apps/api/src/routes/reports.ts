@@ -14,9 +14,9 @@ import {
   WidthType,
   convertInchesToTwip
 } from 'docx';
-import archiver from 'archiver';
+import * as archiverPkg from 'archiver';
 import { PassThrough } from 'node:stream';
-import { stringify as stringifyCsv } from 'csv-stringify/sync';
+import { stringifySafeCsv } from '../services/csv.js';
 import { db, schema } from '../db/index.js';
 import {
   DEFAULT_SCORING_CONFIG,
@@ -488,7 +488,7 @@ export async function reportRoutes(app: FastifyInstance) {
       }
     }
 
-    const csv = stringifyCsv(rows, { header: true });
+    const csv = stringifySafeCsv(rows);
     await writeAuditLog({
       actorId: auth.userId,
       actorRole: auth.role,
@@ -535,7 +535,12 @@ export async function reportRoutes(app: FastifyInstance) {
     );
 
     const manifestFiles: Array<{ path: string; sha256: string; bytes: number }> = [];
-    const archive = archiver('zip', { zlib: { level: 9 } });
+    const ZipArchiveCtor = (
+      archiverPkg as unknown as {
+        ZipArchive: new (opts: { zlib: { level: number } }) => archiverPkg.Archiver;
+      }
+    ).ZipArchive;
+    const archive = new ZipArchiveCtor({ zlib: { level: 9 } });
     const stream = new PassThrough();
     const chunks: Buffer[] = [];
     stream.on('data', (c: Buffer) => chunks.push(c));
@@ -630,7 +635,7 @@ export async function reportRoutes(app: FastifyInstance) {
       };
     });
 
-    const csv = stringifyCsv(rows, { header: true });
+    const csv = stringifySafeCsv(rows);
     await writeAuditLog({
       actorId: auth.userId,
       actorRole: auth.role,

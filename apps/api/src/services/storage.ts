@@ -44,6 +44,35 @@ const ALLOWED_MIMES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 ]);
 
+function extractZipEntryNames(buf: Buffer): Set<string> {
+  const names = new Set<string>();
+  for (let i = 0; i <= buf.length - 30; i++) {
+    if (buf[i] === 0x50 && buf[i + 1] === 0x4b && buf[i + 2] === 0x03 && buf[i + 3] === 0x04) {
+      const nameLen = buf.readUInt16LE(i + 26);
+      if (nameLen > 0 && i + 30 + nameLen <= buf.length) {
+        names.add(buf.subarray(i + 30, i + 30 + nameLen).toString('utf8'));
+      }
+    } else if (
+      i <= buf.length - 46 &&
+      buf[i] === 0x50 &&
+      buf[i + 1] === 0x4b &&
+      buf[i + 2] === 0x01 &&
+      buf[i + 3] === 0x02
+    ) {
+      const nameLen = buf.readUInt16LE(i + 28);
+      if (nameLen > 0 && i + 46 + nameLen <= buf.length) {
+        names.add(buf.subarray(i + 46, i + 46 + nameLen).toString('utf8'));
+      }
+    }
+  }
+  return names;
+}
+
+function hasOoxmlStructure(buf: Buffer, requiredEntry: string): boolean {
+  const entries = extractZipEntryNames(buf);
+  return entries.has('[Content_Types].xml') && entries.has(requiredEntry);
+}
+
 function sniffMagicBytes(buf: Buffer, ext: string): string | null {
   if (buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === '%PDF') {
     return 'application/pdf';
@@ -61,13 +90,14 @@ function sniffMagicBytes(buf: Buffer, ext: string): string | null {
     return 'image/jpeg';
   }
   if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) {
-    // ZIP container (DOCX / XLSX)
-    if (ext === '.docx') {
+    // ZIP container (DOCX / XLSX): verify OOXML internal structure
+    if (ext === '.docx' && hasOoxmlStructure(buf, 'word/document.xml')) {
       return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     }
-    if (ext === '.xlsx') {
+    if (ext === '.xlsx' && hasOoxmlStructure(buf, 'xl/workbook.xml')) {
       return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     }
+    return null;
   }
   if (ext === '.txt' || ext === '.csv' || ext === '.json' || ext === '.md') {
     // Reject obvious binary/null-byte payloads in text files
@@ -85,7 +115,26 @@ function sniffMagicBytes(buf: Buffer, ext: string): string | null {
 
 export type AntivirusHook = (buffer: Buffer, filename: string) => Promise<{ clean: boolean; reason?: string }>;
 
-const defaultAntivirusHook: AntivirusHook = async () => ({ clean: true });
+const defaultAntivirusHook: AntivirusHook = async (buffer, filename) => {
+  if (!config.antivirusHookUrl) {
+    return { clean: true };
+  }
+  const res = await fetch(config.antivirusHookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      filename,
+      sha256: sha256Hex(buffer),
+      contentBase64: buffer.toString('base64')
+    }),
+    signal: AbortSignal.timeout(10_000)
+  });
+  if (!res.ok) {
+    return { clean: false, reason: `Antivirus scanner returned HTTP ${res.status}` };
+  }
+  const json = (await res.json()) as { clean?: boolean; reason?: string };
+  return { clean: Boolean(json.clean), reason: json.reason };
+};
 
 export class LocalStorageProvider implements StorageProvider {
   private baseDir: string;

@@ -1,4 +1,7 @@
 import type { FastifyInstance } from 'fastify';
+import dns from 'node:dns';
+import https from 'node:https';
+import net from 'node:net';
 import { z } from 'zod';
 import { eq, desc, inArray } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
@@ -23,6 +26,7 @@ export type LlmProvider = z.infer<typeof LlmProviderSchema>;
 export interface StoredAiInsightsConfig {
   enabled: boolean;
   allowUserOverride: boolean;
+  approvedCustomHosts?: string[];
   provider: LlmProvider;
   model: string;
   baseUrl: string;
@@ -33,7 +37,8 @@ export interface StoredAiInsightsConfig {
 
 export const DEFAULT_AI_INSIGHTS_CONFIG: StoredAiInsightsConfig = {
   enabled: false,
-  allowUserOverride: true,
+  allowUserOverride: false,
+  approvedCustomHosts: [],
   provider: 'openrouter',
   model: 'openai/gpt-4o-mini',
   baseUrl: '',
@@ -41,6 +46,195 @@ export const DEFAULT_AI_INSIGHTS_CONFIG: StoredAiInsightsConfig = {
   keyVersion: 'v1',
   keyHint: ''
 };
+
+const APPROVED_PROVIDER_HOSTS = new Set([
+  'openrouter.ai',
+  'api.openai.com',
+  'api.anthropic.com',
+  'generativelanguage.googleapis.com',
+  'api.agnes-ai.com',
+  'api.deepseek.com'
+]);
+
+const MAX_LLM_RESPONSE_BYTES = 2 * 1024 * 1024;
+const LLM_REQUEST_TIMEOUT_MS = 20_000;
+
+function ipv4ToInt(ip: string): number {
+  const parts = ip.split('.').map(Number);
+  return (((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0);
+}
+
+function isDisallowedIpv4(ip: string): boolean {
+  const num = ipv4ToInt(ip);
+  const inCidr = (base: string, bits: number) => {
+    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+    return (num & mask) === (ipv4ToInt(base) & mask);
+  };
+  return (
+    inCidr('0.0.0.0', 8) ||
+    inCidr('10.0.0.0', 8) ||
+    inCidr('100.64.0.0', 10) ||
+    inCidr('127.0.0.0', 8) ||
+    inCidr('169.254.0.0', 16) ||
+    inCidr('172.16.0.0', 12) ||
+    inCidr('192.0.0.0', 24) ||
+    inCidr('192.0.2.0', 24) ||
+    inCidr('192.168.0.0', 16) ||
+    inCidr('198.18.0.0', 15) ||
+    inCidr('198.51.100.0', 24) ||
+    inCidr('203.0.113.0', 24) ||
+    inCidr('224.0.0.0', 4) ||
+    inCidr('240.0.0.0', 4)
+  );
+}
+
+export function isDisallowedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase().split('%')[0];
+  if (net.isIPv4(ip)) {
+    return isDisallowedIpv4(ip);
+  }
+  if (!net.isIPv6(ip)) {
+    return true;
+  }
+  if (ip === '::' || ip === '::1') {
+    return true;
+  }
+  if (ip.startsWith('::ffff:')) {
+    const mapped = ip.slice('::ffff:'.length);
+    if (net.isIPv4(mapped)) {
+      return isDisallowedIpv4(mapped);
+    }
+  }
+  const firstHextet = parseInt(ip.split(':')[0] || '0', 16);
+  if ((firstHextet & 0xfe00) === 0xfc00) return true;
+  if ((firstHextet & 0xffc0) === 0xfe80) return true;
+  if ((firstHextet & 0xff00) === 0xff00) return true;
+  return false;
+}
+
+function getApprovedHostSet(globalCfg: StoredAiInsightsConfig): Set<string> {
+  const set = new Set(APPROVED_PROVIDER_HOSTS);
+  for (const h of globalCfg.approvedCustomHosts ?? []) {
+    const clean = h.trim().toLowerCase();
+    if (clean) set.add(clean);
+  }
+  return set;
+}
+
+async function validateOutboundUrl(
+  rawUrl: string,
+  approvedHosts: Set<string>,
+  requireApproval = true
+): Promise<string> {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Base URL must use https://');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Credentials in Base URL are not permitted');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error('Local or internal hostnames are not permitted');
+  }
+  if (net.isIP(host)) {
+    throw new Error('Direct IP addresses are not permitted in Base URL');
+  }
+  if (requireApproval && !approvedHosts.has(host)) {
+    throw new Error('Host is not in the administrator-approved LLM provider list');
+  }
+
+  const resolved = await dns.promises.lookup(host, { all: true });
+  if (resolved.length === 0) {
+    throw new Error('Unable to resolve LLM provider hostname');
+  }
+  for (const entry of resolved) {
+    if (isDisallowedIp(entry.address)) {
+      throw new Error('LLM provider hostname resolved to a disallowed IP address');
+    }
+  }
+  return host;
+}
+
+async function postHttpsJson(
+  urlStr: string,
+  headers: Record<string, string>,
+  body: string,
+  approvedHosts: Set<string>
+): Promise<unknown> {
+  await validateOutboundUrl(urlStr, approvedHosts, true);
+  const url = new URL(urlStr);
+
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        protocol: 'https:',
+        hostname: url.hostname,
+        port: url.port ? Number(url.port) : 443,
+        path: `${url.pathname}${url.search}`,
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Length': Buffer.byteLength(body)
+        },
+        timeout: LLM_REQUEST_TIMEOUT_MS,
+        lookup: (hostname, options, callback) => {
+          dns.lookup(hostname, options, (err, address, family) => {
+            if (err) return callback(err, address, family);
+            const addresses = Array.isArray(address) ? address : [{ address, family }];
+            for (const item of addresses) {
+              if (isDisallowedIp(item.address)) {
+                return callback(
+                  new Error('Blocked connection to disallowed IP address'),
+                  address,
+                  family
+                );
+              }
+            }
+            return callback(null, address as never, family);
+          });
+        }
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status >= 300 && status < 400) {
+          res.resume();
+          return reject(new Error('Redirects are not permitted for LLM requests'));
+        }
+
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_LLM_RESPONSE_BYTES) {
+            res.destroy();
+            return reject(new Error('LLM provider response exceeded size limit'));
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          if (status < 200 || status >= 300) {
+            return reject(new Error(`LLM provider returned HTTP ${status}`));
+          }
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            resolve(parsed);
+          } catch {
+            reject(new Error('LLM provider returned invalid JSON'));
+          }
+        });
+        res.on('error', (err) => reject(err));
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('LLM provider request timed out'));
+    });
+    req.on('error', (err) => reject(err));
+    req.write(body);
+    req.end();
+  });
+}
 
 const DEFAULT_BASE_URLS: Record<LlmProvider, string> = {
   openrouter: 'https://openrouter.ai/api/v1',
@@ -52,18 +246,6 @@ const DEFAULT_BASE_URLS: Record<LlmProvider, string> = {
   custom: ''
 };
 
-function validateOutboundUrl(rawUrl: string): void {
-  if (!rawUrl) return;
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('Base URL must use http:// or https://');
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (host === '169.254.169.254' || host === 'metadata.google.internal') {
-    throw new Error('Disallowed metadata host in Base URL');
-  }
-}
-
 async function callLlm(params: {
   provider: LlmProvider;
   model: string;
@@ -71,29 +253,25 @@ async function callLlm(params: {
   apiKey: string;
   systemPrompt: string;
   userPrompt: string;
+  approvedHosts: Set<string>;
 }): Promise<string> {
   const effectiveBase = (params.baseUrl || DEFAULT_BASE_URLS[params.provider]).replace(/\/+$/, '');
   if (!effectiveBase) {
     throw new Error('A Base URL is required for custom LLM providers.');
   }
-  validateOutboundUrl(effectiveBase);
 
   if (params.provider === 'gemini') {
     const endpoint = `${effectiveBase}/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const json = (await postHttpsJson(
+      endpoint,
+      { 'Content-Type': 'application/json' },
+      JSON.stringify({
         systemInstruction: { parts: [{ text: params.systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: params.userPrompt }] }],
         generationConfig: { temperature: 0.3, maxOutputTokens: 1800 }
-      })
-    });
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 300)}`);
-    }
-    const json = (await res.json()) as {
+      }),
+      params.approvedHosts
+    )) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
     return json.candidates?.[0]?.content?.parts?.[0]?.text ?? 'No insight returned.';
@@ -101,25 +279,21 @@ async function callLlm(params: {
 
   if (params.provider === 'anthropic') {
     const endpoint = `${effectiveBase}/messages`;
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
+    const json = (await postHttpsJson(
+      endpoint,
+      {
         'Content-Type': 'application/json',
         'x-api-key': params.apiKey,
         'anthropic-version': '2023-06-01'
       },
-      body: JSON.stringify({
+      JSON.stringify({
         model: params.model,
         max_tokens: 1800,
         system: params.systemPrompt,
         messages: [{ role: 'user', content: params.userPrompt }]
-      })
-    });
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Anthropic API error (${res.status}): ${errText.slice(0, 300)}`);
-    }
-    const json = (await res.json()) as {
+      }),
+      params.approvedHosts
+    )) as {
       content?: Array<{ type: string; text?: string }>;
     };
     return json.content?.find((c) => c.type === 'text')?.text ?? 'No insight returned.';
@@ -137,10 +311,10 @@ async function callLlm(params: {
     headers['X-Title'] = 'FRAME Assessment Platform';
   }
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
+  const json = (await postHttpsJson(
+    endpoint,
     headers,
-    body: JSON.stringify({
+    JSON.stringify({
       model: params.model,
       temperature: 0.3,
       max_tokens: 1800,
@@ -148,13 +322,9 @@ async function callLlm(params: {
         { role: 'system', content: params.systemPrompt },
         { role: 'user', content: params.userPrompt }
       ]
-    })
-  });
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`LLM provider error (${res.status}): ${errText.slice(0, 300)}`);
-  }
-  const json = (await res.json()) as {
+    }),
+    params.approvedHosts
+  )) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
   return json.choices?.[0]?.message?.content ?? 'No insight returned.';
@@ -164,6 +334,7 @@ function sanitizeForClient(cfg: StoredAiInsightsConfig) {
   return {
     enabled: cfg.enabled,
     allowUserOverride: cfg.allowUserOverride,
+    approvedCustomHosts: cfg.approvedCustomHosts ?? [],
     provider: cfg.provider,
     model: cfg.model,
     baseUrl: cfg.baseUrl,
@@ -189,7 +360,8 @@ export async function aiInsightsRoutes(app: FastifyInstance) {
     const body = z
       .object({
         enabled: z.boolean(),
-        allowUserOverride: z.boolean().default(true),
+        allowUserOverride: z.boolean().default(false),
+        approvedCustomHosts: z.array(z.string().trim().toLowerCase().min(1).max(253)).max(20).optional(),
         provider: LlmProviderSchema,
         model: z.string().trim().min(1).max(160),
         baseUrl: z.string().trim().max(500).default(''),
@@ -197,12 +369,24 @@ export async function aiInsightsRoutes(app: FastifyInstance) {
       })
       .parse(request.body);
 
-    if (body.baseUrl) validateOutboundUrl(body.baseUrl);
-
     const existing = await getSetting<StoredAiInsightsConfig>(
       'ai_insights_config',
       DEFAULT_AI_INSIGHTS_CONFIG
     );
+
+    const approvedCustomHosts = new Set(
+      (body.approvedCustomHosts ?? existing.approvedCustomHosts ?? []).map((h) => h.toLowerCase())
+    );
+    if (body.baseUrl) {
+      try {
+        const host = await validateOutboundUrl(body.baseUrl, approvedCustomHosts, false);
+        if (!APPROVED_PROVIDER_HOSTS.has(host)) {
+          approvedCustomHosts.add(host);
+        }
+      } catch (err) {
+        return reply.code(400).send({ error: (err as Error).message });
+      }
+    }
 
     let encryptedApiKey = existing.encryptedApiKey;
     let keyVersion = existing.keyVersion;
@@ -218,6 +402,7 @@ export async function aiInsightsRoutes(app: FastifyInstance) {
     const next: StoredAiInsightsConfig = {
       enabled: body.enabled,
       allowUserOverride: body.allowUserOverride,
+      approvedCustomHosts: Array.from(approvedCustomHosts),
       provider: body.provider,
       model: body.model,
       baseUrl: body.baseUrl,
@@ -289,7 +474,15 @@ export async function aiInsightsRoutes(app: FastifyInstance) {
       })
       .parse(request.body);
 
-    if (body.baseUrl) validateOutboundUrl(body.baseUrl);
+    if (body.baseUrl) {
+      try {
+        await validateOutboundUrl(body.baseUrl, getApprovedHostSet(globalCfg), true);
+      } catch (err) {
+        return reply.code(400).send({ error: (err as Error).message });
+      }
+    } else if (body.provider === 'custom') {
+      return reply.code(400).send({ error: 'A Base URL is required for custom LLM providers' });
+    }
 
     const userKey = `ai_insights_user:${auth.userId}`;
     const existing = await getSetting<StoredAiInsightsConfig>(userKey, DEFAULT_AI_INSIGHTS_CONFIG);
@@ -317,6 +510,20 @@ export async function aiInsightsRoutes(app: FastifyInstance) {
     };
 
     await setSetting(userKey, next, auth.userId);
+    await writeAuditLog({
+      actorId: auth.userId,
+      actorRole: auth.role,
+      action: 'ai_insights.user_config_update',
+      entityType: 'settings',
+      entityId: userKey,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'] ?? '',
+      afterJson: {
+        enabled: next.enabled,
+        provider: next.provider,
+        model: next.model
+      }
+    });
     return sanitizeForClient(next);
   });
 
@@ -339,19 +546,18 @@ export async function aiInsightsRoutes(app: FastifyInstance) {
       DEFAULT_AI_INSIGHTS_CONFIG
     );
 
+    if (!globalCfg.enabled) {
+      return reply.code(403).send({
+        error: 'AI Insights is disabled by Administrator policy.'
+      });
+    }
+
     const useUserCfg =
-      (globalCfg.allowUserOverride || auth.role === 'admin') &&
+      globalCfg.allowUserOverride &&
       userCfg.enabled &&
       Boolean(userCfg.encryptedApiKey);
 
     const activeCfg = useUserCfg ? userCfg : globalCfg;
-
-    if (!activeCfg.enabled) {
-      return reply.code(400).send({
-        error:
-          'AI Insights is not enabled. An Administrator must enable AI Insights (or configure a personal LLM).'
-      });
-    }
     if (!activeCfg.encryptedApiKey) {
       return reply.code(400).send({
         error: 'No LLM API key is configured. Please configure an API key in Administration or My Security.'
@@ -448,7 +654,8 @@ export async function aiInsightsRoutes(app: FastifyInstance) {
       baseUrl: activeCfg.baseUrl,
       apiKey,
       systemPrompt,
-      userPrompt
+      userPrompt,
+      approvedHosts: getApprovedHostSet(globalCfg)
     });
 
     await writeAuditLog({

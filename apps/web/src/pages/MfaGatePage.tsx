@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { startRegistration } from '@simplewebauthn/browser';
+import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import { KeyRound, Smartphone, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -290,6 +290,36 @@ export function MfaGatePage() {
             >
               {busy ? 'Verifying...' : 'Verify'}
             </button>
+            {session.hasPasskeyEnrolled && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setError('');
+                  setBusy(true);
+                  try {
+                    const options = await apiFetch<Record<string, unknown>>(
+                      '/api/auth/passkey/login/options',
+                      { method: 'POST', body: JSON.stringify({}) }
+                    );
+                    const assertion = await startAuthentication({ optionsJSON: options as never });
+                    await apiFetch('/api/auth/passkey/login/verify', {
+                      method: 'POST',
+                      body: JSON.stringify({ response: assertion })
+                    });
+                    await refetchSession();
+                    navigate('/');
+                  } catch (err) {
+                    setError((err as Error).message);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="w-full rounded-lg border border-[#1e3a5f] px-4 py-2.5 text-sm font-semibold text-[#1e3a5f] hover:bg-slate-50 disabled:opacity-50 dark:border-blue-400 dark:text-blue-300 dark:hover:bg-slate-800"
+              >
+                Verify with Passkey
+              </button>
+            )}
           </form>
         )}
       </div>

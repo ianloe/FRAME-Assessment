@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import crypto from 'node:crypto';
 import { z } from 'zod';
-import { eq, and, isNull, desc } from 'drizzle-orm';
+import { eq, and, isNull, desc, or, lt, ne } from 'drizzle-orm';
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import {
@@ -33,6 +34,7 @@ import {
   authenticateRequest,
   createSession,
   requireFullAuth,
+  requireMfaEnrolmentAuth,
   requireStepUp,
   rotateSession
 } from '../middleware/auth.js';
@@ -43,37 +45,20 @@ function getWebAuthnContext(request: FastifyRequest): { rpID: string; expectedOr
     .map((o) => o.trim())
     .filter(Boolean);
 
+  const primaryOrigin = configuredOrigins[0] ?? config.webauthnOrigin;
   const reqOrigin = typeof request.headers.origin === 'string' ? request.headers.origin : '';
-  const xfHost =
-    typeof request.headers['x-forwarded-host'] === 'string'
-      ? request.headers['x-forwarded-host'].split(',')[0].trim()
-      : '';
-  const hostHeader = xfHost || (typeof request.headers.host === 'string' ? request.headers.host : '');
-  const reqHostname = hostHeader.split(':')[0];
+  const expectedOrigin = configuredOrigins.includes(reqOrigin) ? reqOrigin : primaryOrigin;
 
-  if (config.webauthnRpId === 'auto' && reqOrigin) {
+  let rpID = config.webauthnRpId;
+  if (!rpID || rpID === 'auto') {
     try {
-      const parsed = new URL(reqOrigin);
-      if (!reqHostname || parsed.hostname === reqHostname) {
-        return { rpID: parsed.hostname, expectedOrigin: reqOrigin };
-      }
+      rpID = new URL(expectedOrigin).hostname;
     } catch {
-      // fall through
+      rpID = 'localhost';
     }
   }
 
-  if (reqOrigin && configuredOrigins.includes(reqOrigin)) {
-    const parsed = new URL(reqOrigin);
-    return {
-      rpID: config.webauthnRpId === 'auto' ? parsed.hostname : config.webauthnRpId,
-      expectedOrigin: reqOrigin
-    };
-  }
-
-  return {
-    rpID: config.webauthnRpId === 'auto' ? reqHostname || 'localhost' : config.webauthnRpId,
-    expectedOrigin: configuredOrigins[0] ?? config.webauthnOrigin
-  };
+  return { rpID, expectedOrigin };
 }
 
 async function recordAuthEvent(params: {
@@ -96,11 +81,16 @@ async function recordAuthEvent(params: {
   });
 }
 
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
 async function generateRecoveryCodesForUser(userId: string): Promise<string[]> {
   await db.delete(schema.recoveryCodes).where(eq(schema.recoveryCodes.userId, userId));
   const plainCodes: string[] = [];
   for (let i = 0; i < 10; i++) {
-    const raw = generateOpaqueToken(6).replace(/[^A-Za-z0-9]/g, '').slice(0, 10).toUpperCase();
+    let raw = '';
+    for (let j = 0; j < 10; j++) {
+      raw += RECOVERY_ALPHABET[crypto.randomInt(0, RECOVERY_ALPHABET.length)];
+    }
     const formatted = `${raw.slice(0, 5)}-${raw.slice(5, 10)}`;
     plainCodes.push(formatted);
     await db.insert(schema.recoveryCodes).values({
@@ -109,6 +99,68 @@ async function generateRecoveryCodesForUser(userId: string): Promise<string[]> {
     });
   }
   return plainCodes;
+}
+
+const DUMMY_PASSWORD_HASH =
+  '$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+async function checkMfaLockout(userId: string): Promise<{ locked: boolean; user?: typeof schema.users.$inferSelect }> {
+  const [user] = await db.select().from(schema.users).where(eq(schema.users.id, userId)).limit(1);
+  if (!user) return { locked: false };
+  if (user.mfaLockedUntil && user.mfaLockedUntil > new Date()) {
+    return { locked: true, user };
+  }
+  return { locked: false, user };
+}
+
+async function recordMfaFailure(userId: string): Promise<void> {
+  const [user] = await db.select().from(schema.users).where(eq(schema.users.id, userId)).limit(1);
+  if (!user) return;
+  const policy = await getSetting<SecurityPolicy>('security_policy', DEFAULT_SECURITY_POLICY);
+  const attempts = user.failedMfaAttempts + 1;
+  const shouldLock = attempts >= policy.maxFailedLoginAttempts;
+  const lockMinutes = shouldLock
+    ? Math.min(60, policy.lockoutMinutes * Math.pow(2, attempts - policy.maxFailedLoginAttempts))
+    : 0;
+  await db
+    .update(schema.users)
+    .set({
+      failedMfaAttempts: attempts,
+      mfaLockedUntil: shouldLock ? new Date(Date.now() + lockMinutes * 60 * 1000) : null,
+      updatedAt: new Date()
+    })
+    .where(eq(schema.users.id, userId));
+}
+
+async function resetMfaFailures(userId: string): Promise<void> {
+  await db
+    .update(schema.users)
+    .set({ failedMfaAttempts: 0, mfaLockedUntil: null })
+    .where(eq(schema.users.id, userId));
+}
+
+async function validateAndConsumeTotpStep(
+  recordId: string,
+  totp: OTPAuth.TOTP,
+  code: string
+): Promise<boolean> {
+  const currentStep = Math.floor(Date.now() / 1000 / 30);
+  const delta = totp.validate({ token: code, window: 1 });
+  if (delta === null) {
+    return false;
+  }
+  const matchedStep = currentStep + delta;
+  const [updated] = await db
+    .update(schema.totpSecrets)
+    .set({ lastUsedTimeStep: matchedStep, updatedAt: new Date() })
+    .where(
+      and(
+        eq(schema.totpSecrets.id, recordId),
+        or(isNull(schema.totpSecrets.lastUsedTimeStep), lt(schema.totpSecrets.lastUsedTimeStep, matchedStep))
+      )
+    )
+    .returning({ id: schema.totpSecrets.id });
+  return Boolean(updated);
 }
 
 export async function authRoutes(app: FastifyInstance) {
@@ -155,12 +207,12 @@ export async function authRoutes(app: FastifyInstance) {
     }
   );
 
-  // Inspect invitation token
-  app.get(
+  // Inspect invitation token (POST body so token is never logged in URL query string)
+  app.post(
     '/api/auth/invite/inspect',
     { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
     async (request, reply) => {
-      const { token } = z.object({ token: z.string().min(10) }).parse(request.query);
+      const { token } = z.object({ token: z.string().min(10) }).parse(request.body);
       const [inv] = await db
         .select()
         .from(schema.invitations)
@@ -202,44 +254,37 @@ export async function authRoutes(app: FastifyInstance) {
 
       const user = await db.transaction(async (tx) => {
         const [existing] = await tx
-          .select()
+          .select({ id: schema.users.id })
           .from(schema.users)
           .where(eq(schema.users.email, inv.email))
           .limit(1);
 
-        let createdUser;
         if (existing) {
-          const [updated] = await tx
-            .update(schema.users)
-            .set({ passwordHash, isActive: true, mustChangePassword: false, updatedAt: new Date() })
-            .where(eq(schema.users.id, existing.id))
-            .returning();
-          createdUser = updated;
-        } else {
-          const [inserted] = await tx
-            .insert(schema.users)
-            .values({
-              name: inv.name,
-              email: inv.email,
-              passwordHash,
-              role: inv.role,
-              isReviewer: inv.isReviewer,
-              isActive: true,
-              mustChangePassword: false
-            })
-            .returning();
-          createdUser = inserted;
+          return null;
+        }
 
-          const scope = inv.scopeJson;
-          for (const orgId of scope.organisationIds ?? []) {
-            await tx.insert(schema.userScopes).values({ userId: createdUser.id, organisationId: orgId });
-          }
-          for (const buId of scope.businessUnitIds ?? []) {
-            await tx.insert(schema.userScopes).values({ userId: createdUser.id, businessUnitId: buId });
-          }
-          for (const sysId of scope.aiSystemIds ?? []) {
-            await tx.insert(schema.userScopes).values({ userId: createdUser.id, aiSystemId: sysId });
-          }
+        const [inserted] = await tx
+          .insert(schema.users)
+          .values({
+            name: inv.name,
+            email: inv.email,
+            passwordHash,
+            role: inv.role,
+            isReviewer: inv.isReviewer,
+            isActive: true,
+            mustChangePassword: false
+          })
+          .returning();
+
+        const scope = inv.scopeJson;
+        for (const orgId of scope.organisationIds ?? []) {
+          await tx.insert(schema.userScopes).values({ userId: inserted.id, organisationId: orgId });
+        }
+        for (const buId of scope.businessUnitIds ?? []) {
+          await tx.insert(schema.userScopes).values({ userId: inserted.id, businessUnitId: buId });
+        }
+        for (const sysId of scope.aiSystemIds ?? []) {
+          await tx.insert(schema.userScopes).values({ userId: inserted.id, aiSystemId: sysId });
         }
 
         await tx
@@ -247,8 +292,12 @@ export async function authRoutes(app: FastifyInstance) {
           .set({ acceptedAt: new Date() })
           .where(eq(schema.invitations.id, inv.id));
 
-        return createdUser;
+        return inserted;
       });
+
+      if (!user) {
+        return reply.code(409).send({ error: 'An account with this email address already exists' });
+      }
 
       const { csrfSecret } = await createSession({
         userId: user.id,
@@ -256,7 +305,8 @@ export async function authRoutes(app: FastifyInstance) {
         authMethod: 'password',
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'] ?? '',
-        reply
+        reply,
+        request
       });
 
       await recordAuthEvent({
@@ -303,6 +353,7 @@ export async function authRoutes(app: FastifyInstance) {
       const genericError = { error: 'Invalid email or password' };
 
       if (!user || !user.passwordHash || !user.isActive) {
+        await verifyPassword(DUMMY_PASSWORD_HASH, body.password);
         await recordAuthEvent({
           email: body.email,
           eventType: 'login_password',
@@ -315,6 +366,7 @@ export async function authRoutes(app: FastifyInstance) {
       }
 
       if (user.lockedUntil && user.lockedUntil > new Date()) {
+        await verifyPassword(DUMMY_PASSWORD_HASH, body.password);
         await recordAuthEvent({
           userId: user.id,
           email: user.email,
@@ -323,9 +375,7 @@ export async function authRoutes(app: FastifyInstance) {
           ipAddress: request.ip,
           userAgent: request.headers['user-agent'] ?? ''
         });
-        return reply.code(429).send({
-          error: 'Account temporarily locked due to repeated failed attempts. Please try again later.'
-        });
+        return reply.code(401).send(genericError);
       }
 
       const valid = await verifyPassword(user.passwordHash, body.password);
@@ -376,7 +426,7 @@ export async function authRoutes(app: FastifyInstance) {
 
       const hasMfaEnrolled = Boolean(totp) || passkeys.length > 0;
       const mfaMandatory = policy.mfaRequiredForAll || user.role === 'admin';
-      const mfaVerified = !mfaMandatory;
+      const mfaVerified = !mfaMandatory && !hasMfaEnrolled;
 
       const { csrfSecret } = await createSession({
         userId: user.id,
@@ -384,7 +434,8 @@ export async function authRoutes(app: FastifyInstance) {
         authMethod: 'password',
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'] ?? '',
-        reply
+        reply,
+        request
       });
 
       await recordAuthEvent({
@@ -521,7 +572,7 @@ export async function authRoutes(app: FastifyInstance) {
         await tx
           .update(schema.passwordResetTokens)
           .set({ usedAt: now })
-          .where(eq(schema.passwordResetTokens.id, resetRow.id));
+          .where(and(eq(schema.passwordResetTokens.userId, user.id), isNull(schema.passwordResetTokens.usedAt)));
         // Revoke all existing sessions on password reset
         await tx
           .update(schema.sessions)
@@ -544,7 +595,7 @@ export async function authRoutes(app: FastifyInstance) {
   );
 
   // Change own password
-  app.post('/api/auth/password/change', { preHandler: authenticateRequest }, async (request, reply) => {
+  app.post('/api/auth/password/change', { preHandler: requireFullAuth }, async (request, reply) => {
     const auth = request.auth!;
     const body = z
       .object({ currentPassword: z.string(), newPassword: PasswordSchema })
@@ -564,10 +615,29 @@ export async function authRoutes(app: FastifyInstance) {
     }
 
     const passwordHash = await hashPassword(body.newPassword);
-    await db
-      .update(schema.users)
-      .set({ passwordHash, mustChangePassword: false, updatedAt: new Date() })
-      .where(eq(schema.users.id, user.id));
+    const now = new Date();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(schema.users)
+        .set({ passwordHash, mustChangePassword: false, updatedAt: now })
+        .where(eq(schema.users.id, user.id));
+      await tx
+        .update(schema.sessions)
+        .set({ revokedAt: now })
+        .where(
+          and(
+            eq(schema.sessions.userId, user.id),
+            ne(schema.sessions.id, auth.sessionId),
+            isNull(schema.sessions.revokedAt)
+          )
+        );
+      await tx
+        .update(schema.passwordResetTokens)
+        .set({ usedAt: now })
+        .where(and(eq(schema.passwordResetTokens.userId, user.id), isNull(schema.passwordResetTokens.usedAt)));
+    });
+
+    await rotateSession(request, reply, {});
 
     await writeAuditLog({
       actorId: user.id,
@@ -579,11 +649,11 @@ export async function authRoutes(app: FastifyInstance) {
       userAgent: request.headers['user-agent'] ?? ''
     });
 
-    return { ok: true };
+    return { ok: true, csrfToken: request.auth!.csrfSecret };
   });
 
   // --- TOTP Enrolment & Verification ---
-  app.post('/api/auth/mfa/totp/setup', { preHandler: authenticateRequest }, async (request) => {
+  app.post('/api/auth/mfa/totp/setup', { preHandler: requireMfaEnrolmentAuth }, async (request) => {
     const auth = request.auth!;
     const secret = new OTPAuth.Secret({ size: 20 });
     const totp = new OTPAuth.TOTP({
@@ -596,23 +666,60 @@ export async function authRoutes(app: FastifyInstance) {
     });
 
     const { encryptedSecret, keyVersion } = encryptTotpSecret(secret.base32);
-    await db
-      .insert(schema.totpSecrets)
-      .values({
+    const now = new Date();
+    const [existing] = await db
+      .select()
+      .from(schema.totpSecrets)
+      .where(eq(schema.totpSecrets.userId, auth.userId))
+      .limit(1);
+
+    if (existing) {
+      if (existing.verified) {
+        // Keep the active TOTP secret intact until the new pending secret is verified
+        await db
+          .update(schema.totpSecrets)
+          .set({
+            pendingEncryptedSecret: encryptedSecret,
+            pendingKeyVersion: keyVersion,
+            pendingCreatedAt: now,
+            updatedAt: now
+          })
+          .where(eq(schema.totpSecrets.id, existing.id));
+      } else {
+        await db
+          .update(schema.totpSecrets)
+          .set({
+            encryptedSecret,
+            keyVersion,
+            verified: false,
+            pendingEncryptedSecret: encryptedSecret,
+            pendingKeyVersion: keyVersion,
+            pendingCreatedAt: now,
+            updatedAt: now
+          })
+          .where(eq(schema.totpSecrets.id, existing.id));
+      }
+    } else {
+      await db.insert(schema.totpSecrets).values({
         userId: auth.userId,
         encryptedSecret,
         keyVersion,
-        verified: false
-      })
-      .onConflictDoUpdate({
-        target: schema.totpSecrets.userId,
-        set: {
-          encryptedSecret,
-          keyVersion,
-          verified: false,
-          updatedAt: new Date()
-        }
+        verified: false,
+        pendingEncryptedSecret: encryptedSecret,
+        pendingKeyVersion: keyVersion,
+        pendingCreatedAt: now
       });
+    }
+
+    await writeAuditLog({
+      actorId: auth.userId,
+      actorRole: auth.role,
+      action: 'auth.totp_setup_initiated',
+      entityType: 'user',
+      entityId: auth.userId,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'] ?? ''
+    });
 
     const otpauthUrl = totp.toString();
     const qrDataUrl = await QRCode.toDataURL(otpauthUrl);
@@ -624,7 +731,7 @@ export async function authRoutes(app: FastifyInstance) {
     };
   });
 
-  app.post('/api/auth/mfa/totp/verify-setup', { preHandler: authenticateRequest }, async (request, reply) => {
+  app.post('/api/auth/mfa/totp/verify-setup', { preHandler: requireMfaEnrolmentAuth }, async (request, reply) => {
     const auth = request.auth!;
     const { code } = z.object({ code: z.string().regex(/^\d{6}$/) }).parse(request.body);
 
@@ -633,11 +740,13 @@ export async function authRoutes(app: FastifyInstance) {
       .from(schema.totpSecrets)
       .where(eq(schema.totpSecrets.userId, auth.userId))
       .limit(1);
-    if (!record) {
+    const encToVerify = record?.pendingEncryptedSecret ?? (record && !record.verified ? record.encryptedSecret : null);
+    const verToVerify = record?.pendingKeyVersion ?? (record && !record.verified ? record.keyVersion : null);
+    if (!record || !encToVerify || !verToVerify) {
       return reply.code(400).send({ error: 'TOTP setup has not been initiated' });
     }
 
-    const plainSecret = decryptTotpSecret(record.encryptedSecret, record.keyVersion);
+    const plainSecret = decryptTotpSecret(encToVerify, verToVerify);
     const totp = new OTPAuth.TOTP({
       issuer: 'FRAME Assessment Platform',
       label: auth.email,
@@ -651,10 +760,21 @@ export async function authRoutes(app: FastifyInstance) {
     if (delta === null) {
       return reply.code(400).send({ error: 'Invalid verification code' });
     }
+    const matchedStep = Math.floor(Date.now() / 1000 / 30) + delta;
 
+    const wasVerified = record.verified;
     await db
       .update(schema.totpSecrets)
-      .set({ verified: true, updatedAt: new Date() })
+      .set({
+        encryptedSecret: encToVerify,
+        keyVersion: verToVerify,
+        verified: true,
+        lastUsedTimeStep: matchedStep,
+        pendingEncryptedSecret: null,
+        pendingKeyVersion: null,
+        pendingCreatedAt: null,
+        updatedAt: new Date()
+      })
       .where(eq(schema.totpSecrets.id, record.id));
 
     const recoveryCodes = await generateRecoveryCodesForUser(auth.userId);
@@ -663,11 +783,19 @@ export async function authRoutes(app: FastifyInstance) {
     await writeAuditLog({
       actorId: auth.userId,
       actorRole: auth.role,
-      action: 'auth.totp_enrolled',
+      action: wasVerified ? 'auth.totp_replaced' : 'auth.totp_enrolled',
       entityType: 'user',
       entityId: auth.userId,
       ipAddress: request.ip,
       userAgent: request.headers['user-agent'] ?? ''
+    });
+
+    await emailProvider.send({
+      to: auth.email,
+      subject: wasVerified ? 'FRAME: Authenticator app replaced' : 'FRAME: Authenticator app enrolled',
+      text: wasVerified
+        ? 'Your FRAME Assessment Platform authenticator app (TOTP) was replaced. If you did not make this change, contact your administrator immediately.'
+        : 'An authenticator app (TOTP) has been enrolled on your FRAME Assessment Platform account. If you did not make this change, contact your administrator immediately.'
     });
 
     return { ok: true, recoveryCodes };
@@ -682,6 +810,13 @@ export async function authRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const auth = request.auth!;
       const { code } = z.object({ code: z.string().regex(/^\d{6}$/) }).parse(request.body);
+
+      const lockState = await checkMfaLockout(auth.userId);
+      if (lockState.locked) {
+        return reply.code(429).send({
+          error: 'MFA verification temporarily locked due to repeated failed attempts. Please try again later.'
+        });
+      }
 
       const [record] = await db
         .select()
@@ -703,8 +838,9 @@ export async function authRoutes(app: FastifyInstance) {
         secret: OTPAuth.Secret.fromBase32(plainSecret)
       });
 
-      const delta = totp.validate({ token: code, window: 1 });
-      if (delta === null) {
+      const valid = await validateAndConsumeTotpStep(record.id, totp, code);
+      if (!valid) {
+        await recordMfaFailure(auth.userId);
         await recordAuthEvent({
           userId: auth.userId,
           email: auth.email,
@@ -713,9 +849,10 @@ export async function authRoutes(app: FastifyInstance) {
           ipAddress: request.ip,
           userAgent: request.headers['user-agent'] ?? ''
         });
-        return reply.code(401).send({ error: 'Invalid authenticator code' });
+        return reply.code(401).send({ error: 'Invalid or already used authenticator code' });
       }
 
+      await resetMfaFailures(auth.userId);
       await rotateSession(request, reply, { mfaVerified: true, stepUpVerifiedAt: new Date() });
       await recordAuthEvent({
         userId: auth.userId,
@@ -740,6 +877,14 @@ export async function authRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const auth = request.auth!;
       const { code } = z.object({ code: z.string().trim().min(6) }).parse(request.body);
+
+      const lockState = await checkMfaLockout(auth.userId);
+      if (lockState.locked) {
+        return reply.code(429).send({
+          error: 'MFA verification temporarily locked due to repeated failed attempts. Please try again later.'
+        });
+      }
+
       const normalized = code.toUpperCase();
       const targetHash = sha256Hex(`${auth.userId}:${normalized}`);
 
@@ -756,6 +901,7 @@ export async function authRoutes(app: FastifyInstance) {
         .limit(1);
 
       if (!match) {
+        await recordMfaFailure(auth.userId);
         await recordAuthEvent({
           userId: auth.userId,
           email: auth.email,
@@ -767,6 +913,7 @@ export async function authRoutes(app: FastifyInstance) {
         return reply.code(401).send({ error: 'Invalid or already used recovery code' });
       }
 
+      await resetMfaFailures(auth.userId);
       await db
         .update(schema.recoveryCodes)
         .set({ usedAt: new Date() })
@@ -798,11 +945,16 @@ export async function authRoutes(app: FastifyInstance) {
       ipAddress: request.ip,
       userAgent: request.headers['user-agent'] ?? ''
     });
+    await emailProvider.send({
+      to: auth.email,
+      subject: 'FRAME: Recovery codes regenerated',
+      text: 'Your FRAME Assessment Platform MFA recovery codes were regenerated. If you did not make this change, contact your administrator immediately.'
+    });
     return { recoveryCodes };
   });
 
   // --- Passkeys (WebAuthn / FIDO2) ---
-  app.post('/api/auth/passkey/register/options', { preHandler: authenticateRequest }, async (request) => {
+  app.post('/api/auth/passkey/register/options', { preHandler: requireMfaEnrolmentAuth }, async (request) => {
     const auth = request.auth!;
     const { rpID } = getWebAuthnContext(request);
     const existing = await db
@@ -840,7 +992,7 @@ export async function authRoutes(app: FastifyInstance) {
     return options;
   });
 
-  app.post('/api/auth/passkey/register/verify', { preHandler: authenticateRequest }, async (request, reply) => {
+  app.post('/api/auth/passkey/register/verify', { preHandler: requireMfaEnrolmentAuth }, async (request, reply) => {
     const auth = request.auth!;
     const body = z
       .object({
@@ -911,6 +1063,12 @@ export async function authRoutes(app: FastifyInstance) {
       ipAddress: request.ip,
       userAgent: request.headers['user-agent'] ?? '',
       afterJson: { friendlyName: body.friendlyName }
+    });
+
+    await emailProvider.send({
+      to: auth.email,
+      subject: 'FRAME: Passkey added to your account',
+      text: `A new passkey (${body.friendlyName}) was registered on your FRAME Assessment Platform account. If you did not make this change, contact your administrator immediately.`
     });
 
     return { ok: true, csrfToken: request.auth!.csrfSecret };
@@ -1051,7 +1209,8 @@ export async function authRoutes(app: FastifyInstance) {
         authMethod: 'passkey',
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'] ?? '',
-        reply
+        reply,
+        request
       });
 
       await recordAuthEvent({
@@ -1126,28 +1285,62 @@ export async function authRoutes(app: FastifyInstance) {
       ipAddress: request.ip,
       userAgent: request.headers['user-agent'] ?? ''
     });
+    await emailProvider.send({
+      to: auth.email,
+      subject: 'FRAME: Passkey removed from your account',
+      text: `A passkey (${updated.friendlyName}) was removed from your FRAME Assessment Platform account. If you did not make this change, contact your administrator immediately.`
+    });
     return { ok: true };
   });
 
   // Step-up via password + TOTP
-  app.post('/api/auth/step-up/verify', { preHandler: requireFullAuth }, async (request, reply) => {
-    const auth = request.auth!;
-    const { password, totpCode } = z
-      .object({ password: z.string().min(1), totpCode: z.string().optional() })
-      .parse(request.body);
+  app.post(
+    '/api/auth/step-up/verify',
+    {
+      preHandler: requireFullAuth,
+      config: { rateLimit: { max: 10, timeWindow: '5 minutes' } }
+    },
+    async (request, reply) => {
+      const auth = request.auth!;
+      const { password, totpCode } = z
+        .object({ password: z.string().min(1), totpCode: z.string().optional() })
+        .parse(request.body);
 
-    const [user] = await db.select().from(schema.users).where(eq(schema.users.id, auth.userId)).limit(1);
-    if (!user?.passwordHash || !(await verifyPassword(user.passwordHash, password))) {
-      return reply.code(401).send({ error: 'Invalid credentials' });
-    }
+      const lockState = await checkMfaLockout(auth.userId);
+      if (lockState.locked) {
+        return reply.code(429).send({
+          error: 'MFA verification temporarily locked due to repeated failed attempts. Please try again later.'
+        });
+      }
 
-    const [totpRow] = await db
-      .select()
-      .from(schema.totpSecrets)
-      .where(and(eq(schema.totpSecrets.userId, auth.userId), eq(schema.totpSecrets.verified, true)))
-      .limit(1);
+      const user = lockState.user;
+      if (!user?.passwordHash || !(await verifyPassword(user.passwordHash, password))) {
+        await recordMfaFailure(auth.userId);
+        await writeAuditLog({
+          actorId: auth.userId,
+          actorRole: auth.role,
+          action: 'auth.step_up_failed',
+          entityType: 'user',
+          entityId: auth.userId,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'] ?? '',
+          afterJson: { method: 'password_totp', reason: 'invalid_password' }
+        });
+        return reply.code(401).send({ error: 'Invalid credentials' });
+      }
 
-    if (totpRow) {
+      const [totpRow] = await db
+        .select()
+        .from(schema.totpSecrets)
+        .where(and(eq(schema.totpSecrets.userId, auth.userId), eq(schema.totpSecrets.verified, true)))
+        .limit(1);
+
+      if (!totpRow) {
+        return reply.code(400).send({
+          error: 'Fresh MFA assertion required. Use passkey step-up or enrol TOTP.'
+        });
+      }
+
       if (!totpCode) {
         return reply.code(400).send({ error: 'Authenticator code required' });
       }
@@ -1160,17 +1353,176 @@ export async function authRoutes(app: FastifyInstance) {
         period: 30,
         secret: OTPAuth.Secret.fromBase32(plainSecret)
       });
-      if (totp.validate({ token: totpCode, window: 1 }) === null) {
-        return reply.code(401).send({ error: 'Invalid authenticator code' });
+      if (!(await validateAndConsumeTotpStep(totpRow.id, totp, totpCode))) {
+        await recordMfaFailure(auth.userId);
+        await writeAuditLog({
+          actorId: auth.userId,
+          actorRole: auth.role,
+          action: 'auth.step_up_failed',
+          entityType: 'user',
+          entityId: auth.userId,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'] ?? '',
+          afterJson: { method: 'password_totp', reason: 'invalid_totp' }
+        });
+        return reply.code(401).send({ error: 'Invalid or already used authenticator code' });
       }
+
+      await resetMfaFailures(auth.userId);
+      await rotateSession(request, reply, { stepUpVerifiedAt: new Date() });
+      await writeAuditLog({
+        actorId: auth.userId,
+        actorRole: auth.role,
+        action: 'auth.step_up_success',
+        entityType: 'user',
+        entityId: auth.userId,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'] ?? '',
+        afterJson: { method: 'password_totp' }
+      });
+      return { ok: true, csrfToken: request.auth!.csrfSecret };
+    }
+  );
+
+  // Step-up via Passkey (for passkey-enrolled users, including those without TOTP)
+  app.post('/api/auth/step-up/passkey/options', { preHandler: requireFullAuth }, async (request, reply) => {
+    const auth = request.auth!;
+    const creds = await db
+      .select()
+      .from(schema.webauthnCredentials)
+      .where(
+        and(eq(schema.webauthnCredentials.userId, auth.userId), isNull(schema.webauthnCredentials.revokedAt))
+      );
+    if (creds.length === 0) {
+      return reply.code(400).send({ error: 'No passkeys enrolled on this account' });
     }
 
-    await rotateSession(request, reply, { stepUpVerifiedAt: new Date() });
-    return { ok: true, csrfToken: request.auth!.csrfSecret };
+    const { rpID } = getWebAuthnContext(request);
+    const options = await generateAuthenticationOptions({
+      rpID,
+      allowCredentials: creds.map((c) => ({
+        id: c.credentialId,
+        transports: c.transports as AuthenticatorTransport[]
+      })),
+      userVerification: 'required'
+    });
+
+    await db.insert(schema.webauthnChallenges).values({
+      userId: auth.userId,
+      challenge: options.challenge,
+      purpose: 'step_up',
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000)
+    });
+
+    return options;
   });
 
+  app.post(
+    '/api/auth/step-up/passkey/verify',
+    {
+      preHandler: requireFullAuth,
+      config: { rateLimit: { max: 10, timeWindow: '5 minutes' } }
+    },
+    async (request, reply) => {
+      const auth = request.auth!;
+      const body = z.object({ response: z.any() }).parse(request.body);
+
+      const lockState = await checkMfaLockout(auth.userId);
+      if (lockState.locked) {
+        return reply.code(429).send({
+          error: 'MFA verification temporarily locked due to repeated failed attempts. Please try again later.'
+        });
+      }
+
+      const [challengeRow] = await db
+        .select()
+        .from(schema.webauthnChallenges)
+        .where(
+          and(
+            eq(schema.webauthnChallenges.userId, auth.userId),
+            eq(schema.webauthnChallenges.purpose, 'step_up')
+          )
+        )
+        .orderBy(desc(schema.webauthnChallenges.createdAt))
+        .limit(1);
+
+      if (!challengeRow || challengeRow.expiresAt < new Date()) {
+        return reply.code(400).send({ error: 'Passkey step-up challenge expired' });
+      }
+
+      const credentialId = body.response?.id as string | undefined;
+      if (!credentialId) {
+        await recordMfaFailure(auth.userId);
+        return reply.code(400).send({ error: 'Invalid passkey assertion' });
+      }
+
+      const [cred] = await db
+        .select()
+        .from(schema.webauthnCredentials)
+        .where(
+          and(
+            eq(schema.webauthnCredentials.credentialId, credentialId),
+            eq(schema.webauthnCredentials.userId, auth.userId),
+            isNull(schema.webauthnCredentials.revokedAt)
+          )
+        )
+        .limit(1);
+
+      if (!cred) {
+        await recordMfaFailure(auth.userId);
+        return reply.code(401).send({ error: 'Passkey not recognised for this account' });
+      }
+
+      const { rpID, expectedOrigin } = getWebAuthnContext(request);
+      let verification;
+      try {
+        verification = await verifyAuthenticationResponse({
+          response: body.response,
+          expectedChallenge: challengeRow.challenge,
+          expectedOrigin,
+          expectedRPID: rpID,
+          credential: {
+            id: cred.credentialId,
+            publicKey: new Uint8Array(Buffer.from(cred.publicKey, 'base64url')),
+            counter: cred.counter,
+            transports: cred.transports as AuthenticatorTransport[]
+          },
+          requireUserVerification: true
+        });
+      } catch {
+        await recordMfaFailure(auth.userId);
+        return reply.code(401).send({ error: 'Passkey verification failed' });
+      }
+
+      if (!verification.verified) {
+        await recordMfaFailure(auth.userId);
+        return reply.code(401).send({ error: 'Passkey verification failed' });
+      }
+
+      await db
+        .update(schema.webauthnCredentials)
+        .set({ counter: verification.authenticationInfo.newCounter, lastUsedAt: new Date() })
+        .where(eq(schema.webauthnCredentials.id, cred.id));
+      await db.delete(schema.webauthnChallenges).where(eq(schema.webauthnChallenges.id, challengeRow.id));
+
+      await resetMfaFailures(auth.userId);
+      await rotateSession(request, reply, { stepUpVerifiedAt: new Date() });
+      await writeAuditLog({
+        actorId: auth.userId,
+        actorRole: auth.role,
+        action: 'auth.step_up_success',
+        entityType: 'user',
+        entityId: auth.userId,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'] ?? '',
+        afterJson: { method: 'passkey' }
+      });
+      return { ok: true, csrfToken: request.auth!.csrfSecret };
+    }
+  );
+
   // Active sessions list & remote revoke
-  app.get('/api/auth/sessions', { preHandler: authenticateRequest }, async (request) => {
+  app.get('/api/auth/sessions', { preHandler: requireFullAuth }, async (request) => {
     const auth = request.auth!;
     const rows = await db
       .select({
@@ -1190,7 +1542,7 @@ export async function authRoutes(app: FastifyInstance) {
     };
   });
 
-  app.delete('/api/auth/sessions/:id', { preHandler: authenticateRequest }, async (request, reply) => {
+  app.delete('/api/auth/sessions/:id', { preHandler: requireFullAuth }, async (request, reply) => {
     const auth = request.auth!;
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const [updated] = await db
@@ -1199,6 +1551,15 @@ export async function authRoutes(app: FastifyInstance) {
       .where(and(eq(schema.sessions.id, id), eq(schema.sessions.userId, auth.userId)))
       .returning();
     if (!updated) return reply.code(404).send({ error: 'Session not found' });
+    await writeAuditLog({
+      actorId: auth.userId,
+      actorRole: auth.role,
+      action: 'auth.session_revoked',
+      entityType: 'session',
+      entityId: id,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'] ?? ''
+    });
     return { ok: true };
   });
 }

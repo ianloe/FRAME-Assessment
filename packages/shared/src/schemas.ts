@@ -77,6 +77,19 @@ export const LoginPasswordSchema = z.object({
   password: z.string().min(1).max(128)
 });
 
+export const HttpUrlSchema = z
+  .string()
+  .trim()
+  .url()
+  .refine((val) => {
+    try {
+      const u = new URL(val);
+      return u.protocol === 'http:' || u.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'URL must use http:// or https://');
+
 export const CreateAISystemSchema = z.object({
   organisationId: z.string().uuid(),
   businessUnitId: z.string().uuid().nullable().optional(),
@@ -93,13 +106,8 @@ export const CreateAISystemSchema = z.object({
   riskTier: z.string().trim().min(1).max(60).default('medium'),
   targetMaturityLevel: z.number().min(1).max(4).default(3),
   aaefReference: z.string().trim().max(500).default(''),
-  aaefUrl: z
-    .string()
-    .trim()
-    .url()
-    .or(z.literal(''))
-    .default(''),
-  documentationLinks: z.array(z.string().trim().url()).default([])
+  aaefUrl: HttpUrlSchema.or(z.literal('')).default(''),
+  documentationLinks: z.array(HttpUrlSchema).default([])
 });
 
 export const CreateAssessmentSchema = z.object({

@@ -5,6 +5,7 @@ import { db, schema } from '../db/index.js';
 import {
   CreateAssessmentSchema,
   DEFAULT_SCORING_CONFIG,
+  HttpUrlSchema,
   ReviewDecisionSchema,
   UpsertResponseSchema,
   calculateAssessmentScore,
@@ -813,7 +814,7 @@ export async function assessmentRoutes(app: FastifyInstance) {
         title: z.string().trim().min(2).max(200),
         description: z.string().max(1000).default(''),
         evidenceType: z.string().default('other'),
-        url: z.string().url(),
+        url: HttpUrlSchema,
         expiresAt: z.string().nullable().optional()
       })
       .parse(request.body);

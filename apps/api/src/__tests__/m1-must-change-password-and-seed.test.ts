@@ -103,11 +103,12 @@ describe('M1: Enforce mustChangePassword and remove hardcoded demo password', ()
       }
     });
     assert.equal(changeRes.statusCode, 200);
+    const nextCookie = extractCookie(changeRes.headers['set-cookie']) || cookie;
 
     const systemsAfter = await app.inject({
       method: 'GET',
       url: '/api/ai-systems',
-      headers: { cookie }
+      headers: { cookie: nextCookie }
     });
     assert.equal(systemsAfter.statusCode, 200);
   });

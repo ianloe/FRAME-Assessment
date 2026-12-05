@@ -16,6 +16,50 @@ import { writeAuditLog } from '../services/audit.js';
 import { storageProvider } from '../services/storage.js';
 import { assertPermission, requireFullAuth } from '../middleware/auth.js';
 
+const LOCKED_ASSESSMENT_STATUSES = new Set(['submitted', 'in_review', 'approved', 'archived']);
+
+async function isAssessmentContributor(
+  assessmentId: string,
+  assessorId: string | null,
+  userId: string
+): Promise<boolean> {
+  if (assessorId === userId) return true;
+
+  const [resp] = await db
+    .select({ id: schema.responses.id })
+    .from(schema.responses)
+    .where(and(eq(schema.responses.assessmentId, assessmentId), eq(schema.responses.responderId, userId)))
+    .limit(1);
+  if (resp) return true;
+
+  const [hist] = await db
+    .select({ id: schema.responseHistory.id })
+    .from(schema.responseHistory)
+    .where(and(eq(schema.responseHistory.assessmentId, assessmentId), eq(schema.responseHistory.changedBy, userId)))
+    .limit(1);
+  if (hist) return true;
+
+  const [ev] = await db
+    .select({ id: schema.evidence.id })
+    .from(schema.evidence)
+    .where(and(eq(schema.evidence.assessmentId, assessmentId), eq(schema.evidence.uploadedBy, userId)))
+    .limit(1);
+  if (ev) return true;
+
+  const [submittedBy] = await db
+    .select({ id: schema.reviewRecords.id })
+    .from(schema.reviewRecords)
+    .where(
+      and(
+        eq(schema.reviewRecords.assessmentId, assessmentId),
+        eq(schema.reviewRecords.reviewerId, userId),
+        eq(schema.reviewRecords.decision, 'submitted')
+      )
+    )
+    .limit(1);
+  return Boolean(submittedBy);
+}
+
 async function loadAssessmentBundle(assessmentId: string) {
   const [assessment] = await db
     .select()
@@ -350,8 +394,10 @@ export async function assessmentRoutes(app: FastifyInstance) {
     });
     if (!assertPermission(request, reply, 'assessment:answer', { inScope })) return;
 
-    if (bundle.assessment.status === 'approved' || bundle.assessment.status === 'archived') {
-      return reply.code(400).send({ error: 'Approved or archived assessments are locked' });
+    if (LOCKED_ASSESSMENT_STATUSES.has(bundle.assessment.status)) {
+      return reply.code(400).send({
+        error: 'Assessment is locked while submitted, in review, approved, or archived'
+      });
     }
 
     if (!(await questionBelongsToQuestionnaire(body.questionId, bundle.assessment.questionnaireVersionId))) {
@@ -434,6 +480,7 @@ export async function assessmentRoutes(app: FastifyInstance) {
           status: nextStatus,
           overallScore: updatedBundle.scoreResult.overallScore,
           dimensionScoresJson: updatedBundle.scoreResult.dimensions,
+          reviewRevision: updatedBundle.assessment.reviewRevision + 1,
           updatedAt: new Date()
         })
         .where(eq(schema.assessments.id, id));
@@ -524,6 +571,7 @@ export async function assessmentRoutes(app: FastifyInstance) {
         narrativeSummary: narrativeSummary ?? bundle.assessment.narrativeSummary,
         overallScore: bundle.scoreResult.overallScore,
         dimensionScoresJson: bundle.scoreResult.dimensions,
+        reviewRevision: bundle.assessment.reviewRevision + 1,
         updatedAt: new Date()
       })
       .where(eq(schema.assessments.id, id))
@@ -564,7 +612,11 @@ export async function assessmentRoutes(app: FastifyInstance) {
       aiSystemId: bundle.aiSystem.id
     });
 
-    const isOwnerOrAuthor = bundle.assessment.assessorId === auth.userId;
+    const isOwnerOrAuthor = await isAssessmentContributor(
+      id,
+      bundle.assessment.assessorId,
+      auth.userId
+    );
     if (
       !assertPermission(request, reply, 'assessment:review', {
         inScope,
@@ -578,6 +630,16 @@ export async function assessmentRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Assessment must be submitted before review' });
     }
 
+    if (
+      body.expectedRevision !== undefined &&
+      body.expectedRevision !== bundle.assessment.reviewRevision
+    ) {
+      return reply.code(409).send({
+        error: 'Assessment was modified since it was opened for review. Refresh before submitting your decision.',
+        currentRevision: bundle.assessment.reviewRevision
+      });
+    }
+
     const now = new Date();
     const isApproved = body.decision === 'approved';
     const snapshot = isApproved
@@ -585,7 +647,8 @@ export async function assessmentRoutes(app: FastifyInstance) {
           score: bundle.scoreResult,
           responses: bundle.responses,
           approvedBy: auth.name,
-          approvedAt: now.toISOString()
+          approvedAt: now.toISOString(),
+          reviewRevision: bundle.assessment.reviewRevision
         }
       : bundle.assessment.approvedSnapshotJson;
 
@@ -598,8 +661,19 @@ export async function assessmentRoutes(app: FastifyInstance) {
         approvedSnapshotJson: snapshot,
         updatedAt: now
       })
-      .where(eq(schema.assessments.id, id))
+      .where(
+        and(
+          eq(schema.assessments.id, id),
+          eq(schema.assessments.reviewRevision, bundle.assessment.reviewRevision)
+        )
+      )
       .returning();
+
+    if (!updated) {
+      return reply.code(409).send({
+        error: 'Assessment was modified concurrently during review. Refresh and try again.'
+      });
+    }
 
     await db.insert(schema.reviewRecords).values({
       assessmentId: id,
@@ -754,6 +828,12 @@ export async function assessmentRoutes(app: FastifyInstance) {
     });
     if (!assertPermission(request, reply, 'assessment:answer', { inScope })) return;
 
+    if (LOCKED_ASSESSMENT_STATUSES.has(bundle.assessment.status)) {
+      return reply.code(400).send({
+        error: 'Assessment is locked while submitted, in review, approved, or archived'
+      });
+    }
+
     if (body.responseId) {
       const [respRow] = await db
         .select({ id: schema.responses.id })
@@ -781,6 +861,11 @@ export async function assessmentRoutes(app: FastifyInstance) {
       })
       .returning();
 
+    await db
+      .update(schema.assessments)
+      .set({ reviewRevision: bundle.assessment.reviewRevision + 1, updatedAt: new Date() })
+      .where(eq(schema.assessments.id, id));
+
     await writeAuditLog({
       actorId: auth.userId,
       actorRole: auth.role,
@@ -807,6 +892,12 @@ export async function assessmentRoutes(app: FastifyInstance) {
       aiSystemId: bundle.aiSystem.id
     });
     if (!assertPermission(request, reply, 'assessment:answer', { inScope })) return;
+
+    if (LOCKED_ASSESSMENT_STATUSES.has(bundle.assessment.status)) {
+      return reply.code(400).send({
+        error: 'Assessment is locked while submitted, in review, approved, or archived'
+      });
+    }
 
     const filePart = await request.file();
     if (!filePart) {
@@ -850,6 +941,11 @@ export async function assessmentRoutes(app: FastifyInstance) {
         uploadedBy: auth.userId
       })
       .returning();
+
+    await db
+      .update(schema.assessments)
+      .set({ reviewRevision: bundle.assessment.reviewRevision + 1, updatedAt: new Date() })
+      .where(eq(schema.assessments.id, id));
 
     await writeAuditLog({
       actorId: auth.userId,

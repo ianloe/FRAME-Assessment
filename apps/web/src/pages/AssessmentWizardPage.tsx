@@ -63,6 +63,7 @@ interface AssessmentDetailBundle {
     assessorId: string | null;
     reviewerId: string | null;
     clonedFromId: string | null;
+    reviewRevision?: number;
     narrativeSummary: string;
     assessmentDate: string;
   };
@@ -201,7 +202,11 @@ export function AssessmentWizardPage() {
     try {
       await apiFetch(`/api/assessments/${data.assessment.id}/review`, {
         method: 'POST',
-        body: JSON.stringify({ decision, reason: reviewReason || `Marked ${decision}` })
+        body: JSON.stringify({
+          decision,
+          reason: reviewReason || `Marked ${decision}`,
+          expectedRevision: data.assessment.reviewRevision
+        })
       });
       setReviewReason('');
       await refetch();

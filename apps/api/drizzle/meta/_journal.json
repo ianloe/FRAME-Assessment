@@ -29,6 +29,13 @@
       "when": 1796446559281,
       "tag": "0003_mfa_lockout_and_totp_replay",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796447143429,
+      "tag": "0004_assessment_review_revision",
+      "breakpoints": true
     }
   ]
 }

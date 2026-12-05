@@ -324,6 +324,7 @@ export const assessments = pgTable(
     dimensionScoresJson: jsonb('dimension_scores_json'),
     narrativeSummary: text('narrative_summary').notNull().default(''),
     version: integer('version').notNull().default(1),
+    reviewRevision: integer('review_revision').notNull().default(1),
     approvedSnapshotJson: jsonb('approved_snapshot_json'),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
     isDemo: boolean('is_demo').notNull().default(false),

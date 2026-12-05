@@ -128,7 +128,8 @@ export const UpsertResponseSchema = z.object({
 
 export const ReviewDecisionSchema = z.object({
   decision: z.enum(['in_review', 'changes_requested', 'approved']),
-  reason: z.string().trim().min(3).max(2000)
+  reason: z.string().trim().min(3).max(2000),
+  expectedRevision: z.number().int().min(1).optional()
 });
 
 export const CreateActionSchema = z.object({

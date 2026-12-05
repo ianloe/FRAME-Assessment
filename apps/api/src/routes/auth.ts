@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import { eq, and, isNull, desc, or, lt, ne } from 'drizzle-orm';
 import * as OTPAuth from 'otpauth';
@@ -80,11 +81,16 @@ async function recordAuthEvent(params: {
   });
 }
 
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
 async function generateRecoveryCodesForUser(userId: string): Promise<string[]> {
   await db.delete(schema.recoveryCodes).where(eq(schema.recoveryCodes.userId, userId));
   const plainCodes: string[] = [];
   for (let i = 0; i < 10; i++) {
-    const raw = generateOpaqueToken(6).replace(/[^A-Za-z0-9]/g, '').slice(0, 10).toUpperCase();
+    let raw = '';
+    for (let j = 0; j < 10; j++) {
+      raw += RECOVERY_ALPHABET[crypto.randomInt(0, RECOVERY_ALPHABET.length)];
+    }
     const formatted = `${raw.slice(0, 5)}-${raw.slice(5, 10)}`;
     plainCodes.push(formatted);
     await db.insert(schema.recoveryCodes).values({

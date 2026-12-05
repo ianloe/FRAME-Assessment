@@ -34,7 +34,7 @@ function ProtectedRoute({
   if (!session) {
     return <Navigate to="/login" replace />;
   }
-  if (session.mfaMandatory && (!session.hasMfaEnrolled || !session.mfaVerified)) {
+  if ((session.mfaMandatory && !session.hasMfaEnrolled) || (session.hasMfaEnrolled && !session.mfaVerified)) {
     return <Navigate to="/mfa" replace />;
   }
   if (roles && !roles.includes(session.user.role)) {
@@ -47,7 +47,7 @@ function MfaRoute() {
   const { session, isLoading } = useAuth();
   if (isLoading) return null;
   if (!session) return <Navigate to="/login" replace />;
-  if (session.mfaVerified && session.hasMfaEnrolled) return <Navigate to="/" replace />;
+  if (session.mfaVerified && (session.hasMfaEnrolled || !session.mfaMandatory)) return <Navigate to="/" replace />;
   return <MfaGatePage />;
 }
 

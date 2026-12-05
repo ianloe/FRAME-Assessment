@@ -433,7 +433,7 @@ export async function authRoutes(app: FastifyInstance) {
 
       const hasMfaEnrolled = Boolean(totp) || passkeys.length > 0;
       const mfaMandatory = policy.mfaRequiredForAll || user.role === 'admin';
-      const mfaVerified = !mfaMandatory;
+      const mfaVerified = !mfaMandatory && !hasMfaEnrolled;
 
       const { csrfSecret } = await createSession({
         userId: user.id,
@@ -1330,24 +1330,155 @@ export async function authRoutes(app: FastifyInstance) {
         .where(and(eq(schema.totpSecrets.userId, auth.userId), eq(schema.totpSecrets.verified, true)))
         .limit(1);
 
-      if (totpRow) {
-        if (!totpCode) {
-          return reply.code(400).send({ error: 'Authenticator code required' });
-        }
-        const plainSecret = decryptTotpSecret(totpRow.encryptedSecret, totpRow.keyVersion);
-        const totp = new OTPAuth.TOTP({
-          issuer: 'FRAME Assessment Platform',
-          label: auth.email,
-          algorithm: 'SHA1',
-          digits: 6,
-          period: 30,
-          secret: OTPAuth.Secret.fromBase32(plainSecret)
+      if (!totpRow) {
+        return reply.code(400).send({
+          error: 'Fresh MFA assertion required. Use passkey step-up or enrol TOTP.'
         });
-        if (!(await validateAndConsumeTotpStep(totpRow.id, totp, totpCode))) {
-          await recordMfaFailure(auth.userId);
-          return reply.code(401).send({ error: 'Invalid or already used authenticator code' });
-        }
       }
+
+      if (!totpCode) {
+        return reply.code(400).send({ error: 'Authenticator code required' });
+      }
+      const plainSecret = decryptTotpSecret(totpRow.encryptedSecret, totpRow.keyVersion);
+      const totp = new OTPAuth.TOTP({
+        issuer: 'FRAME Assessment Platform',
+        label: auth.email,
+        algorithm: 'SHA1',
+        digits: 6,
+        period: 30,
+        secret: OTPAuth.Secret.fromBase32(plainSecret)
+      });
+      if (!(await validateAndConsumeTotpStep(totpRow.id, totp, totpCode))) {
+        await recordMfaFailure(auth.userId);
+        return reply.code(401).send({ error: 'Invalid or already used authenticator code' });
+      }
+
+      await resetMfaFailures(auth.userId);
+      await rotateSession(request, reply, { stepUpVerifiedAt: new Date() });
+      return { ok: true, csrfToken: request.auth!.csrfSecret };
+    }
+  );
+
+  // Step-up via Passkey (for passkey-enrolled users, including those without TOTP)
+  app.post('/api/auth/step-up/passkey/options', { preHandler: requireFullAuth }, async (request, reply) => {
+    const auth = request.auth!;
+    const creds = await db
+      .select()
+      .from(schema.webauthnCredentials)
+      .where(
+        and(eq(schema.webauthnCredentials.userId, auth.userId), isNull(schema.webauthnCredentials.revokedAt))
+      );
+    if (creds.length === 0) {
+      return reply.code(400).send({ error: 'No passkeys enrolled on this account' });
+    }
+
+    const { rpID } = getWebAuthnContext(request);
+    const options = await generateAuthenticationOptions({
+      rpID,
+      allowCredentials: creds.map((c) => ({
+        id: c.credentialId,
+        transports: c.transports as AuthenticatorTransport[]
+      })),
+      userVerification: 'required'
+    });
+
+    await db.insert(schema.webauthnChallenges).values({
+      userId: auth.userId,
+      challenge: options.challenge,
+      purpose: 'step_up',
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000)
+    });
+
+    return options;
+  });
+
+  app.post(
+    '/api/auth/step-up/passkey/verify',
+    {
+      preHandler: requireFullAuth,
+      config: { rateLimit: { max: 10, timeWindow: '5 minutes' } }
+    },
+    async (request, reply) => {
+      const auth = request.auth!;
+      const body = z.object({ response: z.any() }).parse(request.body);
+
+      const lockState = await checkMfaLockout(auth.userId);
+      if (lockState.locked) {
+        return reply.code(429).send({
+          error: 'MFA verification temporarily locked due to repeated failed attempts. Please try again later.'
+        });
+      }
+
+      const [challengeRow] = await db
+        .select()
+        .from(schema.webauthnChallenges)
+        .where(
+          and(
+            eq(schema.webauthnChallenges.userId, auth.userId),
+            eq(schema.webauthnChallenges.purpose, 'step_up')
+          )
+        )
+        .orderBy(desc(schema.webauthnChallenges.createdAt))
+        .limit(1);
+
+      if (!challengeRow || challengeRow.expiresAt < new Date()) {
+        return reply.code(400).send({ error: 'Passkey step-up challenge expired' });
+      }
+
+      const credentialId = body.response?.id as string | undefined;
+      if (!credentialId) {
+        await recordMfaFailure(auth.userId);
+        return reply.code(400).send({ error: 'Invalid passkey assertion' });
+      }
+
+      const [cred] = await db
+        .select()
+        .from(schema.webauthnCredentials)
+        .where(
+          and(
+            eq(schema.webauthnCredentials.credentialId, credentialId),
+            eq(schema.webauthnCredentials.userId, auth.userId),
+            isNull(schema.webauthnCredentials.revokedAt)
+          )
+        )
+        .limit(1);
+
+      if (!cred) {
+        await recordMfaFailure(auth.userId);
+        return reply.code(401).send({ error: 'Passkey not recognised for this account' });
+      }
+
+      const { rpID, expectedOrigin } = getWebAuthnContext(request);
+      let verification;
+      try {
+        verification = await verifyAuthenticationResponse({
+          response: body.response,
+          expectedChallenge: challengeRow.challenge,
+          expectedOrigin,
+          expectedRPID: rpID,
+          credential: {
+            id: cred.credentialId,
+            publicKey: new Uint8Array(Buffer.from(cred.publicKey, 'base64url')),
+            counter: cred.counter,
+            transports: cred.transports as AuthenticatorTransport[]
+          },
+          requireUserVerification: true
+        });
+      } catch {
+        await recordMfaFailure(auth.userId);
+        return reply.code(401).send({ error: 'Passkey verification failed' });
+      }
+
+      if (!verification.verified) {
+        await recordMfaFailure(auth.userId);
+        return reply.code(401).send({ error: 'Passkey verification failed' });
+      }
+
+      await db
+        .update(schema.webauthnCredentials)
+        .set({ counter: verification.authenticationInfo.newCounter, lastUsedAt: new Date() })
+        .where(eq(schema.webauthnCredentials.id, cred.id));
+      await db.delete(schema.webauthnChallenges).where(eq(schema.webauthnChallenges.id, challengeRow.id));
 
       await resetMfaFailures(auth.userId);
       await rotateSession(request, reply, { stepUpVerifiedAt: new Date() });

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { startAuthentication } from '@simplewebauthn/browser';
 import { apiFetch, setCsrfToken } from './api';
 import type { Role } from '@frame/shared';
 
@@ -116,6 +117,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const handlePasskeyStepUp = async () => {
+    setStepUpError('');
+    setStepUpBusy(true);
+    try {
+      const options = await apiFetch<Record<string, unknown>>('/api/auth/step-up/passkey/options', {
+        method: 'POST',
+        body: JSON.stringify({})
+      });
+      const assertion = await startAuthentication({ optionsJSON: options as never });
+      await apiFetch('/api/auth/step-up/passkey/verify', {
+        method: 'POST',
+        body: JSON.stringify({ response: assertion })
+      });
+      await refetch();
+      setStepUpOpen(false);
+      if (stepUpCallback) {
+        stepUpCallback();
+        setStepUpCallback(null);
+      }
+    } catch (err) {
+      setStepUpError((err as Error).message);
+    } finally {
+      setStepUpBusy(false);
+    }
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -174,7 +201,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   {stepUpError}
                 </p>
               )}
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
+                {data?.hasPasskeyEnrolled && (
+                  <button
+                    type="button"
+                    disabled={stepUpBusy}
+                    onClick={handlePasskeyStepUp}
+                    className="rounded-lg border border-[#1e3a5f] px-3 py-2 text-sm font-medium text-[#1e3a5f] hover:bg-slate-50 disabled:opacity-50 dark:border-blue-400 dark:text-blue-300 dark:hover:bg-slate-800"
+                  >
+                    Use Passkey
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setStepUpOpen(false)}

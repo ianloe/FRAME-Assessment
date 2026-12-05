@@ -246,6 +246,13 @@ export async function requireFullAuth(request: FastifyRequest, reply: FastifyRep
   const policy = await getSetting<SecurityPolicy>('security_policy', DEFAULT_SECURITY_POLICY);
   const mfaMandatory = policy.mfaRequiredForAll || request.auth.role === 'admin';
 
+  if (request.auth.hasMfaEnrolled && !request.auth.mfaVerified) {
+    return reply.code(403).send({
+      error: 'Multi-factor authentication verification required before accessing application data',
+      code: 'MFA_VERIFICATION_REQUIRED'
+    });
+  }
+
   if (mfaMandatory && (!request.auth.hasMfaEnrolled || !request.auth.mfaVerified)) {
     return reply.code(403).send({
       error: 'Multi-factor authentication required before accessing application data',

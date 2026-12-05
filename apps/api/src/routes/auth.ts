@@ -44,37 +44,20 @@ function getWebAuthnContext(request: FastifyRequest): { rpID: string; expectedOr
     .map((o) => o.trim())
     .filter(Boolean);
 
+  const primaryOrigin = configuredOrigins[0] ?? config.webauthnOrigin;
   const reqOrigin = typeof request.headers.origin === 'string' ? request.headers.origin : '';
-  const xfHost =
-    typeof request.headers['x-forwarded-host'] === 'string'
-      ? request.headers['x-forwarded-host'].split(',')[0].trim()
-      : '';
-  const hostHeader = xfHost || (typeof request.headers.host === 'string' ? request.headers.host : '');
-  const reqHostname = hostHeader.split(':')[0];
+  const expectedOrigin = configuredOrigins.includes(reqOrigin) ? reqOrigin : primaryOrigin;
 
-  if (config.webauthnRpId === 'auto' && reqOrigin) {
+  let rpID = config.webauthnRpId;
+  if (!rpID || rpID === 'auto') {
     try {
-      const parsed = new URL(reqOrigin);
-      if (!reqHostname || parsed.hostname === reqHostname) {
-        return { rpID: parsed.hostname, expectedOrigin: reqOrigin };
-      }
+      rpID = new URL(expectedOrigin).hostname;
     } catch {
-      // fall through
+      rpID = 'localhost';
     }
   }
 
-  if (reqOrigin && configuredOrigins.includes(reqOrigin)) {
-    const parsed = new URL(reqOrigin);
-    return {
-      rpID: config.webauthnRpId === 'auto' ? parsed.hostname : config.webauthnRpId,
-      expectedOrigin: reqOrigin
-    };
-  }
-
-  return {
-    rpID: config.webauthnRpId === 'auto' ? reqHostname || 'localhost' : config.webauthnRpId,
-    expectedOrigin: configuredOrigins[0] ?? config.webauthnOrigin
-  };
+  return { rpID, expectedOrigin };
 }
 
 async function recordAuthEvent(params: {

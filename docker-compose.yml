@@ -36,7 +36,7 @@ services:
       AUDIT_LOG_HMAC_KEY: ${AUDIT_LOG_HMAC_KEY:?AUDIT_LOG_HMAC_KEY must be set}
       AUDIT_CHECKPOINT_PATH: ${AUDIT_CHECKPOINT_PATH:-/app/uploads/audit-checkpoint.json}
       WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-FRAME Assessment Platform}
-      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-auto}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
       WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-https://frame.ianloehome.net,http://localhost:8088}
       ADMIN_NAME: ${ADMIN_NAME:-Platform Administrator}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@frame.local}

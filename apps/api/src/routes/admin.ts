@@ -905,6 +905,20 @@ export async function adminRoutes(app: FastifyInstance) {
         .where(eq(schema.questions.id, qUpdate.id));
     }
 
+    await writeAuditLog({
+      actorId: request.auth!.userId,
+      actorRole: request.auth!.role,
+      action: 'questionnaire.update',
+      entityType: 'questionnaire_version',
+      entityId: id,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'] ?? '',
+      afterJson: {
+        updatedScoringConfig: Boolean(body.scoringConfigJson),
+        updatedQuestionCount: body.questionUpdates?.length ?? 0
+      }
+    });
+
     return { ok: true };
   });
 

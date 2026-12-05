@@ -510,6 +510,20 @@ export async function aiInsightsRoutes(app: FastifyInstance) {
     };
 
     await setSetting(userKey, next, auth.userId);
+    await writeAuditLog({
+      actorId: auth.userId,
+      actorRole: auth.role,
+      action: 'ai_insights.user_config_update',
+      entityType: 'settings',
+      entityId: userKey,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'] ?? '',
+      afterJson: {
+        enabled: next.enabled,
+        provider: next.provider,
+        model: next.model
+      }
+    });
     return sanitizeForClient(next);
   });
 

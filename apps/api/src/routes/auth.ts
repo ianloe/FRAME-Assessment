@@ -1316,6 +1316,16 @@ export async function authRoutes(app: FastifyInstance) {
       const user = lockState.user;
       if (!user?.passwordHash || !(await verifyPassword(user.passwordHash, password))) {
         await recordMfaFailure(auth.userId);
+        await writeAuditLog({
+          actorId: auth.userId,
+          actorRole: auth.role,
+          action: 'auth.step_up_failed',
+          entityType: 'user',
+          entityId: auth.userId,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'] ?? '',
+          afterJson: { method: 'password_totp', reason: 'invalid_password' }
+        });
         return reply.code(401).send({ error: 'Invalid credentials' });
       }
 
@@ -1345,11 +1355,31 @@ export async function authRoutes(app: FastifyInstance) {
       });
       if (!(await validateAndConsumeTotpStep(totpRow.id, totp, totpCode))) {
         await recordMfaFailure(auth.userId);
+        await writeAuditLog({
+          actorId: auth.userId,
+          actorRole: auth.role,
+          action: 'auth.step_up_failed',
+          entityType: 'user',
+          entityId: auth.userId,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'] ?? '',
+          afterJson: { method: 'password_totp', reason: 'invalid_totp' }
+        });
         return reply.code(401).send({ error: 'Invalid or already used authenticator code' });
       }
 
       await resetMfaFailures(auth.userId);
       await rotateSession(request, reply, { stepUpVerifiedAt: new Date() });
+      await writeAuditLog({
+        actorId: auth.userId,
+        actorRole: auth.role,
+        action: 'auth.step_up_success',
+        entityType: 'user',
+        entityId: auth.userId,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'] ?? '',
+        afterJson: { method: 'password_totp' }
+      });
       return { ok: true, csrfToken: request.auth!.csrfSecret };
     }
   );
@@ -1477,6 +1507,16 @@ export async function authRoutes(app: FastifyInstance) {
 
       await resetMfaFailures(auth.userId);
       await rotateSession(request, reply, { stepUpVerifiedAt: new Date() });
+      await writeAuditLog({
+        actorId: auth.userId,
+        actorRole: auth.role,
+        action: 'auth.step_up_success',
+        entityType: 'user',
+        entityId: auth.userId,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'] ?? '',
+        afterJson: { method: 'passkey' }
+      });
       return { ok: true, csrfToken: request.auth!.csrfSecret };
     }
   );
@@ -1511,6 +1551,15 @@ export async function authRoutes(app: FastifyInstance) {
       .where(and(eq(schema.sessions.id, id), eq(schema.sessions.userId, auth.userId)))
       .returning();
     if (!updated) return reply.code(404).send({ error: 'Session not found' });
+    await writeAuditLog({
+      actorId: auth.userId,
+      actorRole: auth.role,
+      action: 'auth.session_revoked',
+      entityType: 'session',
+      entityId: id,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'] ?? ''
+    });
     return { ok: true };
   });
 }

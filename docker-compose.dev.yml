@@ -1,6 +1,6 @@
 services:
   mailhog:
-    image: mailhog/mailhog:latest
+    image: mailhog/mailhog:v1.0.1
     restart: unless-stopped
     ports:
       - "127.0.0.1:8025:8025"

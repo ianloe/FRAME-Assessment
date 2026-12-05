@@ -1,4 +1,4 @@
-FROM node:22-alpine AS builder
+FROM node:22.15.0-alpine3.21 AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json tsconfig.base.json ./
@@ -13,7 +13,7 @@ COPY apps/api apps/api
 
 RUN npm run build --workspace=packages/shared && npm run build --workspace=apps/api
 
-FROM node:22-alpine AS runner
+FROM node:22.15.0-alpine3.21 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 

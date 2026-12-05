@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { eq, desc, asc } from 'drizzle-orm';
+import { eq, desc, asc, and } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import {
   ActionPrioritySchema,
@@ -430,27 +430,44 @@ export async function governanceRoutes(app: FastifyInstance) {
     const ChecklistItemSchema = z
       .object({
         code: z.string().trim().min(1).max(40),
-        sectionGroup: z.string().trim().max(120).optional(),
+        sectionGroup: z.string().trim().max(120).default(''),
         text: z.string().trim().min(1).max(2000),
         status: z.enum(['pending', 'complete', 'na']),
         namedIndividual: z.string().trim().max(200).optional(),
+        completedDate: z.string().trim().max(100).optional(),
         notes: z.string().trim().max(2000).optional()
       })
       .strict();
 
     const ChecklistSignoffSchema = z
       .object({
-        signedBy: z.string().trim().min(1).max(200).optional(),
-        role: z.string().trim().max(100).optional(),
-        signedAt: z.string().trim().max(100).optional(),
-        notes: z.string().trim().max(2000).optional()
+        businessOwnerName: z.string().trim().max(200).optional(),
+        businessOwnerDate: z.string().trim().max(100).optional(),
+        techOwnerName: z.string().trim().max(200).optional(),
+        techOwnerDate: z.string().trim().max(100).optional(),
+        governanceOwnerName: z.string().trim().max(200).optional(),
+        governanceOwnerDate: z.string().trim().max(100).optional(),
+        exceptions: z
+          .array(
+            z
+              .object({
+                item: z.string().trim().min(1).max(200),
+                reason: z.string().trim().max(2000),
+                resolutionPlan: z.string().trim().max(2000),
+                dueDate: z.string().trim().max(100),
+                owner: z.string().trim().max(200)
+              })
+              .strict()
+          )
+          .max(50)
+          .optional()
       })
       .strict();
 
     const body = z
       .object({
         itemsJson: z.array(ChecklistItemSchema).max(200),
-        signoffJson: ChecklistSignoffSchema.nullable().optional()
+        signoffJson: ChecklistSignoffSchema.optional()
       })
       .strict()
       .parse(request.body);
@@ -630,12 +647,14 @@ export async function governanceRoutes(app: FastifyInstance) {
     return { notifications: rows };
   });
 
-  app.post('/api/notifications/:id/read', { preHandler: requireFullAuth }, async (request) => {
+  app.post('/api/notifications/:id/read', { preHandler: requireFullAuth }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    await db
+    const [updated] = await db
       .update(schema.notifications)
       .set({ readAt: new Date() })
-      .where(eq(schema.notifications.id, id));
+      .where(and(eq(schema.notifications.id, id), eq(schema.notifications.userId, request.auth!.userId)))
+      .returning({ id: schema.notifications.id });
+    if (!updated) return reply.code(404).send({ error: 'Notification not found' });
     return { ok: true };
   });
 }

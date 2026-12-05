@@ -18,6 +18,7 @@ import {
 } from '../services/crypto.js';
 import { verifyAuditLogChain, writeAuditLog } from '../services/audit.js';
 import { questionBelongsToQuestionnaire } from '../services/ownership.js';
+import { isEntityInScope } from '../services/scope.js';
 import { emailProvider } from '../services/email.js';
 import {
   DEFAULT_BRANDING_SETTINGS,
@@ -965,21 +966,71 @@ export async function adminRoutes(app: FastifyInstance) {
       })
       .parse(request.query);
 
-    const canViewAll = auth.role === 'admin' || auth.role === 'auditor';
-    const rows = canViewAll
-      ? await db
-          .select()
-          .from(schema.auditLogs)
-          .orderBy(desc(schema.auditLogs.seq))
-          .limit(query.limit)
-          .offset(query.offset)
-      : await db
-          .select()
-          .from(schema.auditLogs)
-          .where(eq(schema.auditLogs.actorId, auth.userId))
-          .orderBy(desc(schema.auditLogs.seq))
-          .limit(query.limit)
-          .offset(query.offset);
+    let rows;
+    if (auth.role === 'admin') {
+      rows = await db
+        .select()
+        .from(schema.auditLogs)
+        .orderBy(desc(schema.auditLogs.seq))
+        .limit(query.limit)
+        .offset(query.offset);
+    } else if (auth.role === 'auditor') {
+      const systems = await db
+        .select({
+          id: schema.aiSystems.id,
+          organisationId: schema.aiSystems.organisationId,
+          businessUnitId: schema.aiSystems.businessUnitId
+        })
+        .from(schema.aiSystems);
+      const inScopeSysIds = new Set(
+        systems
+          .filter((s) =>
+            isEntityInScope('auditor', auth.scopes, {
+              organisationId: s.organisationId,
+              businessUnitId: s.businessUnitId,
+              aiSystemId: s.id
+            })
+          )
+          .map((s) => s.id)
+      );
+      const assessments = await db
+        .select({ id: schema.assessments.id, aiSystemId: schema.assessments.aiSystemId })
+        .from(schema.assessments);
+      const inScopeAssessmentIds = new Set(
+        assessments.filter((a) => inScopeSysIds.has(a.aiSystemId)).map((a) => a.id)
+      );
+      const inScopeOrgIds = new Set(
+        auth.scopes.map((s) => s.organisationId).filter((v): v is string => Boolean(v))
+      );
+      const inScopeBuIds = new Set(
+        auth.scopes.map((s) => s.businessUnitId).filter((v): v is string => Boolean(v))
+      );
+
+      const allRecent = await db
+        .select()
+        .from(schema.auditLogs)
+        .orderBy(desc(schema.auditLogs.seq))
+        .limit(Math.max(query.limit * 5, 500));
+
+      rows = allRecent
+        .filter((r) => {
+          if (r.actorId === auth.userId) return true;
+          if (r.entityType === 'ai_system' && inScopeSysIds.has(r.entityId)) return true;
+          if (r.entityType === 'assessment' && inScopeAssessmentIds.has(r.entityId)) return true;
+          if (r.entityType === 'organisation' && inScopeOrgIds.has(r.entityId)) return true;
+          if (r.entityType === 'business_unit' && inScopeBuIds.has(r.entityId)) return true;
+          return false;
+        })
+        .slice(query.offset, query.offset + query.limit);
+    } else {
+      rows = await db
+        .select()
+        .from(schema.auditLogs)
+        .where(eq(schema.auditLogs.actorId, auth.userId))
+        .orderBy(desc(schema.auditLogs.seq))
+        .limit(query.limit)
+        .offset(query.offset);
+    }
 
     const filtered = rows.filter((r) => {
       if (query.entityType && r.entityType !== query.entityType) return false;

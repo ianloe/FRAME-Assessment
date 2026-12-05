@@ -242,9 +242,44 @@ export async function assessmentRoutes(app: FastifyInstance) {
         .where(eq(schema.responses.assessmentId, bundle.assessment.clonedFromId));
     }
 
-    const users = await db
+    const allUsers = await db
       .select({ id: schema.users.id, name: schema.users.name, role: schema.users.role })
       .from(schema.users);
+
+    let users = allUsers;
+    if (auth.role !== 'admin') {
+      const referencedIds = new Set<string>();
+      if (bundle.assessment.assessorId) referencedIds.add(bundle.assessment.assessorId);
+      if (bundle.assessment.reviewerId) referencedIds.add(bundle.assessment.reviewerId);
+      for (const r of bundle.responses) {
+        if (r.responderId) referencedIds.add(r.responderId);
+      }
+      for (const c of commentRows) {
+        if (c.authorId) referencedIds.add(c.authorId);
+      }
+      for (const rev of reviewRows) {
+        if (rev.reviewerId) referencedIds.add(rev.reviewerId);
+      }
+
+      const scopeRows = await db.select().from(schema.userScopes);
+      const scopesByUser = new Map<string, typeof scopeRows>();
+      for (const sc of scopeRows) {
+        const list = scopesByUser.get(sc.userId) ?? [];
+        list.push(sc);
+        scopesByUser.set(sc.userId, list);
+      }
+
+      users = allUsers.filter((u) => {
+        if (referencedIds.has(u.id)) return true;
+        if (u.role === 'admin') return false;
+        const uScopes = scopesByUser.get(u.id) ?? [];
+        return isEntityInScope(u.role as 'user' | 'auditor', uScopes, {
+          organisationId: bundle.aiSystem.organisationId,
+          businessUnitId: bundle.aiSystem.businessUnitId,
+          aiSystemId: bundle.aiSystem.id
+        });
+      });
+    }
 
     return {
       ...bundle,

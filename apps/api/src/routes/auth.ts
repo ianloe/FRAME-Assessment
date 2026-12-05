@@ -101,6 +101,9 @@ async function generateRecoveryCodesForUser(userId: string): Promise<string[]> {
   return plainCodes;
 }
 
+const DUMMY_PASSWORD_HASH =
+  '$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
 async function checkMfaLockout(userId: string): Promise<{ locked: boolean; user?: typeof schema.users.$inferSelect }> {
   const [user] = await db.select().from(schema.users).where(eq(schema.users.id, userId)).limit(1);
   if (!user) return { locked: false };
@@ -350,6 +353,7 @@ export async function authRoutes(app: FastifyInstance) {
       const genericError = { error: 'Invalid email or password' };
 
       if (!user || !user.passwordHash || !user.isActive) {
+        await verifyPassword(DUMMY_PASSWORD_HASH, body.password);
         await recordAuthEvent({
           email: body.email,
           eventType: 'login_password',
@@ -362,6 +366,7 @@ export async function authRoutes(app: FastifyInstance) {
       }
 
       if (user.lockedUntil && user.lockedUntil > new Date()) {
+        await verifyPassword(DUMMY_PASSWORD_HASH, body.password);
         await recordAuthEvent({
           userId: user.id,
           email: user.email,
@@ -370,9 +375,7 @@ export async function authRoutes(app: FastifyInstance) {
           ipAddress: request.ip,
           userAgent: request.headers['user-agent'] ?? ''
         });
-        return reply.code(429).send({
-          error: 'Account temporarily locked due to repeated failed attempts. Please try again later.'
-        });
+        return reply.code(401).send(genericError);
       }
 
       const valid = await verifyPassword(user.passwordHash, body.password);

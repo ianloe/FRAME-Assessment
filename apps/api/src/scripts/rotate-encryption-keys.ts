@@ -97,7 +97,11 @@ export async function rotateEncryptionKeys(
           .select()
           .from(schema.settings)
           .where(
-            or(eq(schema.settings.key, 'ai_insights_config'), like(schema.settings.key, 'ai_insights_user_%'))
+            or(
+              eq(schema.settings.key, 'ai_insights_config'),
+              like(schema.settings.key, 'ai_insights_user:%'),
+              like(schema.settings.key, 'ai_insights_user_%')
+            )
           );
 
     for (const row of settingRows) {

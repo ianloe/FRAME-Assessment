@@ -73,7 +73,8 @@ describe('H1: Production secrets validation, 64-hex key parsing, and key rotatio
         NODE_ENV: 'production',
         DATABASE_URL: 'postgresql://frame:StrongDbPass99!@db:5432/frame_db',
         TOTP_ENCRYPTION_KEYS: `v1:${strongHex}`,
-        TOTP_ACTIVE_KEY_VERSION: 'v1'
+        TOTP_ACTIVE_KEY_VERSION: 'v1',
+        AUDIT_LOG_HMAC_KEY: crypto.randomBytes(32).toString('hex')
       });
     });
   });

@@ -33,6 +33,8 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-frame}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:-frame_db}
       TOTP_ENCRYPTION_KEYS: ${TOTP_ENCRYPTION_KEYS:?TOTP_ENCRYPTION_KEYS must be set}
       TOTP_ACTIVE_KEY_VERSION: ${TOTP_ACTIVE_KEY_VERSION:-v1}
+      AUDIT_LOG_HMAC_KEY: ${AUDIT_LOG_HMAC_KEY:?AUDIT_LOG_HMAC_KEY must be set}
+      AUDIT_CHECKPOINT_PATH: ${AUDIT_CHECKPOINT_PATH:-/app/uploads/audit-checkpoint.json}
       WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-FRAME Assessment Platform}
       WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-auto}
       WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-https://frame.ianloehome.net,http://localhost:8088}

@@ -50,6 +50,20 @@ All TOTP secrets and stored AI Insights LLM API keys are encrypted at rest with 
 4. Once all rows are re-encrypted under `v2`, remove `v1` from `TOTP_ENCRYPTION_KEYS` and restart the `api` container.
 5. **Important**: If your deployment previously used the public example key (`0123456789abcdef...`), rotating the key at rest is not sufficient on its own because the old ciphertext may have been exposed. You must also require all users to re-enrol TOTP and rotate any stored LLM provider API keys.
 
+## Least-Privilege Database Role
+
+Run database migrations with a dedicated owner/migration role, and configure the runtime `DATABASE_URL` to use a least-privilege application role that cannot alter schema or tamper with `audit_logs`:
+
+```sql
+CREATE ROLE frame_app WITH LOGIN PASSWORD 'replace-with-strong-password';
+GRANT CONNECT ON DATABASE frame_db TO frame_app;
+GRANT USAGE ON SCHEMA public TO frame_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO frame_app;
+-- Remove UPDATE and DELETE on audit_logs so the runtime role is append-only
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_logs FROM frame_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO frame_app;
+```
+
 ## Backup and Restore
 
 Use `scripts/backup.sh` to create a timestamped PostgreSQL dump and uploads archive:

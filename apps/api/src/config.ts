@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 const PUBLIC_EXAMPLE_TOTP_KEYS = new Set([
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 ]);
@@ -14,6 +16,16 @@ const PUBLIC_EXAMPLE_DB_PASSWORDS = new Set([
 
 const DEV_DEFAULT_TOTP_KEYS =
   'v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const DEV_DEFAULT_AUDIT_HMAC_KEY =
+  'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+
+export function parseAuditHmacKey(raw?: string): Buffer {
+  const hexKey = raw?.trim() ?? '';
+  if (!/^[0-9a-fA-F]{64}$/.test(hexKey)) {
+    throw new Error('AUDIT_LOG_HMAC_KEY must be exactly 64 hex characters');
+  }
+  return Buffer.from(hexKey, 'hex');
+}
 
 export function parseEncryptionKeys(raw: string): Record<string, Buffer> {
   const result: Record<string, Buffer> = {};
@@ -79,6 +91,18 @@ export function validateProductionConfig(
       'DATABASE_URL password is missing or matches a public repository example password and is forbidden in production'
     );
   }
+
+  const rawHmacKey = env.AUDIT_LOG_HMAC_KEY?.trim();
+  if (!rawHmacKey) {
+    throw new Error('AUDIT_LOG_HMAC_KEY must be set in production');
+  }
+  const hmacBuf = parseAuditHmacKey(rawHmacKey);
+  if (
+    PUBLIC_EXAMPLE_TOTP_KEYS.has(hmacBuf.toString('hex').toLowerCase()) ||
+    hmacBuf.toString('hex').toLowerCase() === DEV_DEFAULT_AUDIT_HMAC_KEY
+  ) {
+    throw new Error('AUDIT_LOG_HMAC_KEY matches a public repository example key and is forbidden in production');
+  }
 }
 
 export function parseTrustProxy(
@@ -122,6 +146,11 @@ export const config = {
     process.env.TOTP_ENCRYPTION_KEYS ?? (nodeEnv === 'production' ? '' : DEV_DEFAULT_TOTP_KEYS)
   ),
   totpActiveKeyVersion: process.env.TOTP_ACTIVE_KEY_VERSION ?? 'v1',
+  auditLogHmacKey: parseAuditHmacKey(
+    process.env.AUDIT_LOG_HMAC_KEY ?? (nodeEnv === 'production' ? '' : DEV_DEFAULT_AUDIT_HMAC_KEY)
+  ),
+  auditCheckpointPath:
+    process.env.AUDIT_CHECKPOINT_PATH ?? path.join(process.env.UPLOAD_DIR ?? './uploads', 'audit-checkpoint.json'),
   webauthnRpName: process.env.WEBAUTHN_RP_NAME ?? 'FRAME Assessment Platform',
   webauthnRpId: process.env.WEBAUTHN_RP_ID ?? 'localhost',
   webauthnOrigin: process.env.WEBAUTHN_ORIGIN ?? 'http://localhost:8080',

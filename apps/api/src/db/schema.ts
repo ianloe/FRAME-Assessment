@@ -575,6 +575,7 @@ export const auditLogs = pgTable(
     afterJson: jsonb('after_json'),
     prevHash: text('prev_hash').notNull(),
     rowHash: text('row_hash').notNull(),
+    hashVersion: integer('hash_version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   (table) => [

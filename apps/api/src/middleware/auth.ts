@@ -220,6 +220,23 @@ export async function authenticateRequest(request: FastifyRequest, reply: Fastif
     stepUpVerifiedAt: session.stepUpVerifiedAt,
     scopes
   };
+
+  if (user.mustChangePassword) {
+    const reqPath = request.url.split('?')[0];
+    const allowedWhileMustChange =
+      reqPath === '/api/auth/me' ||
+      reqPath === '/api/auth/logout' ||
+      reqPath === '/api/auth/password/change' ||
+      reqPath.startsWith('/api/auth/mfa/') ||
+      reqPath.startsWith('/api/auth/passkey/register/') ||
+      reqPath.startsWith('/api/auth/step-up/');
+    if (!allowedWhileMustChange) {
+      return reply.code(403).send({
+        error: 'You must change your password before accessing the platform',
+        code: 'PASSWORD_CHANGE_REQUIRED'
+      });
+    }
+  }
 }
 
 export async function requireFullAuth(request: FastifyRequest, reply: FastifyReply) {

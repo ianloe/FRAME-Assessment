@@ -14,7 +14,7 @@ import {
   WidthType,
   convertInchesToTwip
 } from 'docx';
-import archiver from 'archiver';
+import * as archiverPkg from 'archiver';
 import { PassThrough } from 'node:stream';
 import { stringifySafeCsv } from '../services/csv.js';
 import { db, schema } from '../db/index.js';
@@ -535,7 +535,12 @@ export async function reportRoutes(app: FastifyInstance) {
     );
 
     const manifestFiles: Array<{ path: string; sha256: string; bytes: number }> = [];
-    const archive = archiver('zip', { zlib: { level: 9 } });
+    const ZipArchiveCtor = (
+      archiverPkg as unknown as {
+        ZipArchive: new (opts: { zlib: { level: number } }) => archiverPkg.Archiver;
+      }
+    ).ZipArchive;
+    const archive = new ZipArchiveCtor({ zlib: { level: 9 } });
     const stream = new PassThrough();
     const chunks: Buffer[] = [];
     stream.on('data', (c: Buffer) => chunks.push(c));

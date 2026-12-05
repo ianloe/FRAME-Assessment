@@ -52,7 +52,7 @@ export function createSmtpTransportOptions(cfg: SmtpConfigInput) {
 }
 
 class SmtpEmailProvider implements EmailProvider {
-  private transporter: nodemailer.Transporter | null;
+  private transporter: ReturnType<typeof nodemailer.createTransport> | null;
 
   constructor() {
     if (config.nodeEnv === 'production' && !config.smtpHost) {

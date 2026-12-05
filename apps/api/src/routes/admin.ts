@@ -17,6 +17,7 @@ import {
   sha256Hex
 } from '../services/crypto.js';
 import { verifyAuditLogChain, writeAuditLog } from '../services/audit.js';
+import { questionBelongsToQuestionnaire } from '../services/ownership.js';
 import { emailProvider } from '../services/email.js';
 import {
   DEFAULT_BRANDING_SETTINGS,
@@ -885,6 +886,12 @@ export async function adminRoutes(app: FastifyInstance) {
         .update(schema.questionnaireVersions)
         .set({ scoringConfigJson: body.scoringConfigJson })
         .where(eq(schema.questionnaireVersions.id, id));
+    }
+
+    for (const qUpdate of body.questionUpdates ?? []) {
+      if (!(await questionBelongsToQuestionnaire(qUpdate.id, id))) {
+        return reply.code(400).send({ error: 'Question does not belong to this draft questionnaire' });
+      }
     }
 
     for (const qUpdate of body.questionUpdates ?? []) {

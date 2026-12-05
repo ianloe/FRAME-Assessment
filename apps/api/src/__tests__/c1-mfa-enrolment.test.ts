@@ -17,9 +17,10 @@ function extractCookie(setCookieHeader: string | string[] | undefined): string {
 describe('C1: MFA factor enrolment and replacement protection', () => {
   let app: Awaited<ReturnType<typeof buildApp>>;
   const password = 'StrongTestPass2026!@#';
-  let enrolledEmail = 'c1-enrolled@frame.local';
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const enrolledEmail = `c1-enrolled-${suffix}@frame.local`;
   let enrolledSecretBase32 = '';
-  let freshEmail = 'c1-fresh@frame.local';
+  const freshEmail = `c1-fresh-${suffix}@frame.local`;
 
   before(async () => {
     await runMigrations();
@@ -27,8 +28,7 @@ describe('C1: MFA factor enrolment and replacement protection', () => {
 
     const passHash = await hashPassword(password);
 
-    const ensureCleanUser = async (email: string, name: string, role: string) => {
-      await db.delete(schema.users).where(eq(schema.users.email, email));
+    const createUser = async (email: string, name: string, role: string) => {
       const [created] = await db
         .insert(schema.users)
         .values({ email, name, role, isReviewer: false, passwordHash: passHash, isActive: true })
@@ -37,7 +37,7 @@ describe('C1: MFA factor enrolment and replacement protection', () => {
     };
 
     // Admin user so mfaRequiredForAll or admin MFA is active, or regular user with TOTP enrolled
-    const enrolledUser = await ensureCleanUser(enrolledEmail, 'C1 Enrolled', 'admin');
+    const enrolledUser = await createUser(enrolledEmail, 'C1 Enrolled', 'admin');
     const secret = new OTPAuth.Secret({ size: 20 });
     enrolledSecretBase32 = secret.base32;
     const { encryptedSecret, keyVersion } = encryptTotpSecret(enrolledSecretBase32);
@@ -48,7 +48,7 @@ describe('C1: MFA factor enrolment and replacement protection', () => {
       verified: true
     });
 
-    await ensureCleanUser(freshEmail, 'C1 Fresh', 'user');
+    await createUser(freshEmail, 'C1 Fresh', 'user');
   });
 
   it('blocks a password-only session on an enrolled account with 403 on all four routes and preserves the old factor', async () => {

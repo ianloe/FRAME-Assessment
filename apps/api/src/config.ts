@@ -81,6 +81,30 @@ export function validateProductionConfig(
   }
 }
 
+export function parseTrustProxy(
+  raw?: string
+): boolean | string[] | ((_address: string, hop: number) => boolean) {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    // Trust private Docker bridge networks (nginx / cloudflared) by default, never 0.0.0.0/0 or 127.0.0.1
+    return ['172.16.0.0/12', '10.0.0.0/8', '192.168.0.0/16'];
+  }
+  if (trimmed === 'false' || trimmed === '0') {
+    return false;
+  }
+  if (trimmed === 'true') {
+    throw new Error('TRUST_PROXY=true is not permitted; specify a hop count or trusted IP/CIDR list');
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const hops = Number(trimmed);
+    return (_address: string, hop: number) => hop < hops;
+  }
+  return trimmed
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 validateProductionConfig(process.env);
 
 const nodeEnv = process.env.NODE_ENV ?? 'development';
@@ -91,6 +115,7 @@ export const config = {
   appBaseUrl: process.env.APP_BASE_URL ?? 'http://localhost:8080',
   corsOrigin: process.env.CORS_ORIGIN ?? 'http://localhost:8080',
   defaultTimezone: process.env.DEFAULT_TIMEZONE ?? 'Asia/Singapore',
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   databaseUrl:
     process.env.DATABASE_URL ?? 'postgresql://frame:frame_dev_password@localhost:5432/frame_db',
   totpEncryptionKeys: parseEncryptionKeys(

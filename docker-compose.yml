@@ -29,6 +29,7 @@ services:
       PORT: 3001
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8088}
       CORS_ORIGIN: ${CORS_ORIGIN:-https://frame.ianloehome.net,http://localhost:8088}
+      TRUST_PROXY: ${TRUST_PROXY:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
       DATABASE_URL: postgresql://${POSTGRES_USER:-frame}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:-frame_db}
       TOTP_ENCRYPTION_KEYS: ${TOTP_ENCRYPTION_KEYS:?TOTP_ENCRYPTION_KEYS must be set}
       TOTP_ACTIVE_KEY_VERSION: ${TOTP_ACTIVE_KEY_VERSION:-v1}

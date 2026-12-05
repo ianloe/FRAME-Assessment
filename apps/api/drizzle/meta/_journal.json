@@ -22,6 +22,13 @@
       "when": 1796445619950,
       "tag": "0002_totp_pending_secret",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796446559281,
+      "tag": "0003_mfa_lockout_and_totp_replay",
+      "breakpoints": true
     }
   ]
 }

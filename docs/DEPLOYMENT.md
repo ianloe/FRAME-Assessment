@@ -1,5 +1,11 @@
 # Deployment, TLS, and Backup Guide
 
+## Reverse Proxy, Cloudflare Tunnel, and Client IP Handling
+
+The `web` nginx container is configured with `ngx_http_realip_module` to accept `CF-Connecting-IP` from local Docker bridge / host networks (for a local `cloudflared` tunnel) and overwrites `X-Forwarded-For` with `$remote_addr` before proxying `/api/` to Fastify.
+- Set `TRUST_PROXY` in `.env` to the trusted Docker/proxy CIDR list (default `172.16.0.0/12,10.0.0.0/8,192.168.0.0/16`) or an explicit hop count (for example `1`).
+- If you do not use Cloudflare Tunnel (for example, direct Caddy or Nginx TLS termination), update `real_ip_header` in `apps/web/nginx.conf` to `X-Forwarded-For` and narrow `set_real_ip_from` to the exact reverse proxy IP address.
+
 ## Reverse Proxy & TLS (Caddy Example)
 
 Place Caddy or Nginx in front of the `web` service on port `8080`. Ensure `APP_BASE_URL`, `CORS_ORIGIN`, `WEBAUTHN_ORIGIN`, and `WEBAUTHN_RP_ID` in `.env` match your public HTTPS domain.

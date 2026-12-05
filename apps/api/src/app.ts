@@ -23,7 +23,7 @@ export async function buildApp() {
       level: config.nodeEnv === 'production' ? 'info' : 'warn',
       redact: ['req.headers.authorization', 'req.headers.cookie']
     },
-    trustProxy: true
+    trustProxy: config.trustProxy
   });
 
   await app.register(helmet, {

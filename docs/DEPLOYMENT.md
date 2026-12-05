@@ -17,6 +17,13 @@ frame.example.com {
 }
 ```
 
+## Outbound Email (SMTP with TLS)
+
+In production (`NODE_ENV=production`), `docker-compose.yml` does not include MailHog and the API requires TLS for all SMTP connections:
+- For **STARTTLS (port 587)**: set `SMTP_HOST`, `SMTP_PORT=587`, `SMTP_SECURE=false`, `SMTP_REQUIRE_TLS=true`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM` in `.env`.
+- For **implicit TLS (port 465)**: set `SMTP_HOST`, `SMTP_PORT=465`, `SMTP_SECURE=true`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM` in `.env`.
+- Ensure port `8025` is not exposed on your host firewall.
+
 ## Backup and Restore
 
 Use `scripts/backup.sh` to create a timestamped PostgreSQL dump and uploads archive:

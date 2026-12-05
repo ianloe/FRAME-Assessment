@@ -45,6 +45,10 @@ export const config = {
   smtpHost: process.env.SMTP_HOST ?? 'localhost',
   smtpPort: Number(process.env.SMTP_PORT ?? 1025),
   smtpSecure: process.env.SMTP_SECURE === 'true',
+  smtpRequireTls:
+    process.env.SMTP_REQUIRE_TLS !== undefined
+      ? process.env.SMTP_REQUIRE_TLS === 'true'
+      : (process.env.NODE_ENV ?? 'development') === 'production',
   smtpUser: process.env.SMTP_USER ?? '',
   smtpPass: process.env.SMTP_PASS ?? '',
   smtpFrom: process.env.SMTP_FROM ?? 'noreply@frame.local',

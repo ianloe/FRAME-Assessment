@@ -421,6 +421,18 @@ export async function adminRoutes(app: FastifyInstance) {
       }
     }
 
+    if (body.password) {
+      const now = new Date();
+      await db
+        .update(schema.sessions)
+        .set({ revokedAt: now })
+        .where(and(eq(schema.sessions.userId, id), isNull(schema.sessions.revokedAt)));
+      await db
+        .update(schema.passwordResetTokens)
+        .set({ usedAt: now })
+        .where(and(eq(schema.passwordResetTokens.userId, id), isNull(schema.passwordResetTokens.usedAt)));
+    }
+
     if (body.isActive === false) {
       await db
         .update(schema.sessions)
@@ -519,10 +531,21 @@ export async function adminRoutes(app: FastifyInstance) {
   app.post('/api/admin/users/:id/force-password-reset', { preHandler: requireFullAuth }, async (request, reply) => {
     if (!assertPermission(request, reply, 'users:manage')) return;
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    await db
-      .update(schema.users)
-      .set({ mustChangePassword: true, updatedAt: new Date() })
-      .where(eq(schema.users.id, id));
+    const now = new Date();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(schema.users)
+        .set({ mustChangePassword: true, updatedAt: now })
+        .where(eq(schema.users.id, id));
+      await tx
+        .update(schema.sessions)
+        .set({ revokedAt: now })
+        .where(and(eq(schema.sessions.userId, id), isNull(schema.sessions.revokedAt)));
+      await tx
+        .update(schema.passwordResetTokens)
+        .set({ usedAt: now })
+        .where(and(eq(schema.passwordResetTokens.userId, id), isNull(schema.passwordResetTokens.usedAt)));
+    });
     await writeAuditLog({
       actorId: request.auth!.userId,
       actorRole: request.auth!.role,

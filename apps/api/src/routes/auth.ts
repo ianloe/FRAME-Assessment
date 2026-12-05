@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { eq, and, isNull, desc, or, lt } from 'drizzle-orm';
+import { eq, and, isNull, desc, or, lt, ne } from 'drizzle-orm';
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import {
@@ -578,7 +578,7 @@ export async function authRoutes(app: FastifyInstance) {
         await tx
           .update(schema.passwordResetTokens)
           .set({ usedAt: now })
-          .where(eq(schema.passwordResetTokens.id, resetRow.id));
+          .where(and(eq(schema.passwordResetTokens.userId, user.id), isNull(schema.passwordResetTokens.usedAt)));
         // Revoke all existing sessions on password reset
         await tx
           .update(schema.sessions)
@@ -601,7 +601,7 @@ export async function authRoutes(app: FastifyInstance) {
   );
 
   // Change own password
-  app.post('/api/auth/password/change', { preHandler: authenticateRequest }, async (request, reply) => {
+  app.post('/api/auth/password/change', { preHandler: requireFullAuth }, async (request, reply) => {
     const auth = request.auth!;
     const body = z
       .object({ currentPassword: z.string(), newPassword: PasswordSchema })
@@ -621,10 +621,29 @@ export async function authRoutes(app: FastifyInstance) {
     }
 
     const passwordHash = await hashPassword(body.newPassword);
-    await db
-      .update(schema.users)
-      .set({ passwordHash, mustChangePassword: false, updatedAt: new Date() })
-      .where(eq(schema.users.id, user.id));
+    const now = new Date();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(schema.users)
+        .set({ passwordHash, mustChangePassword: false, updatedAt: now })
+        .where(eq(schema.users.id, user.id));
+      await tx
+        .update(schema.sessions)
+        .set({ revokedAt: now })
+        .where(
+          and(
+            eq(schema.sessions.userId, user.id),
+            ne(schema.sessions.id, auth.sessionId),
+            isNull(schema.sessions.revokedAt)
+          )
+        );
+      await tx
+        .update(schema.passwordResetTokens)
+        .set({ usedAt: now })
+        .where(and(eq(schema.passwordResetTokens.userId, user.id), isNull(schema.passwordResetTokens.usedAt)));
+    });
+
+    await rotateSession(request, reply, {});
 
     await writeAuditLog({
       actorId: user.id,
@@ -636,7 +655,7 @@ export async function authRoutes(app: FastifyInstance) {
       userAgent: request.headers['user-agent'] ?? ''
     });
 
-    return { ok: true };
+    return { ok: true, csrfToken: request.auth!.csrfSecret };
   });
 
   // --- TOTP Enrolment & Verification ---
@@ -1337,7 +1356,7 @@ export async function authRoutes(app: FastifyInstance) {
   );
 
   // Active sessions list & remote revoke
-  app.get('/api/auth/sessions', { preHandler: authenticateRequest }, async (request) => {
+  app.get('/api/auth/sessions', { preHandler: requireFullAuth }, async (request) => {
     const auth = request.auth!;
     const rows = await db
       .select({
@@ -1357,7 +1376,7 @@ export async function authRoutes(app: FastifyInstance) {
     };
   });
 
-  app.delete('/api/auth/sessions/:id', { preHandler: authenticateRequest }, async (request, reply) => {
+  app.delete('/api/auth/sessions/:id', { preHandler: requireFullAuth }, async (request, reply) => {
     const auth = request.auth!;
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const [updated] = await db

@@ -64,20 +64,22 @@ export async function buildApp() {
     }
   });
 
-  await app.register(swagger, {
-    openapi: {
-      info: {
-        title: 'FRAME Assessment Platform API',
-        description:
-          'REST API for the FRAME ("A governance framework for enterprise AI deployment") Assessment Platform.',
-        version: '1.0.0'
+  if (config.nodeEnv !== 'production') {
+    await app.register(swagger, {
+      openapi: {
+        info: {
+          title: 'FRAME Assessment Platform API',
+          description:
+            'REST API for the FRAME ("A governance framework for enterprise AI deployment") Assessment Platform.',
+          version: '1.0.0'
+        }
       }
-    }
-  });
+    });
 
-  await app.register(swaggerUi, {
-    routePrefix: '/api/docs'
-  });
+    await app.register(swaggerUi, {
+      routePrefix: '/api/docs'
+    });
+  }
 
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ZodError) {

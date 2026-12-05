@@ -296,7 +296,8 @@ export async function authRoutes(app: FastifyInstance) {
         authMethod: 'password',
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'] ?? '',
-        reply
+        reply,
+        request
       });
 
       await recordAuthEvent({
@@ -424,7 +425,8 @@ export async function authRoutes(app: FastifyInstance) {
         authMethod: 'password',
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'] ?? '',
-        reply
+        reply,
+        request
       });
 
       await recordAuthEvent({
@@ -1198,7 +1200,8 @@ export async function authRoutes(app: FastifyInstance) {
         authMethod: 'passkey',
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'] ?? '',
-        reply
+        reply,
+        request
       });
 
       await recordAuthEvent({

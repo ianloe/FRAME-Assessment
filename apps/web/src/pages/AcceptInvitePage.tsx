@@ -27,9 +27,10 @@ export function AcceptInvitePage() {
       setError('Missing invitation token.');
       return;
     }
-    apiFetch<{ name: string; email: string; role: string }>(
-      `/api/auth/invite/inspect?token=${encodeURIComponent(token)}`
-    )
+    apiFetch<{ name: string; email: string; role: string }>('/api/auth/invite/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ token })
+    })
       .then(setInviteInfo)
       .catch((err) => setError((err as Error).message));
   }, [token]);

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { fileURLToPath } from 'node:url';
 import { db, pool, schema } from './index.js';
@@ -129,9 +131,15 @@ export async function runSeed() {
         tokenHash: sha256Hex(rawToken),
         expiresAt
       });
+      fs.mkdirSync(config.uploadDir, { recursive: true });
+      const bootstrapFile = path.join(config.uploadDir, 'bootstrap-admin-invite.txt');
+      fs.writeFileSync(
+        bootstrapFile,
+        `FIRST-RUN ADMIN SETUP LINK (valid 72 hours, single use):\n${config.appBaseUrl}/accept-invite?token=${rawToken}\n`,
+        { mode: 0o600 }
+      );
       console.log('================================================================');
-      console.log('FIRST-RUN ADMIN SETUP TOKEN (valid 72 hours, single use):');
-      console.log(`${config.appBaseUrl}/accept-invite?token=${rawToken}`);
+      console.log(`FIRST-RUN ADMIN SETUP TOKEN written to ${bootstrapFile} (mode 0600)`);
       console.log('================================================================');
     }
   }

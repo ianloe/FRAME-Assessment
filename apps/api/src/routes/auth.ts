@@ -207,12 +207,12 @@ export async function authRoutes(app: FastifyInstance) {
     }
   );
 
-  // Inspect invitation token
-  app.get(
+  // Inspect invitation token (POST body so token is never logged in URL query string)
+  app.post(
     '/api/auth/invite/inspect',
     { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
     async (request, reply) => {
-      const { token } = z.object({ token: z.string().min(10) }).parse(request.query);
+      const { token } = z.object({ token: z.string().min(10) }).parse(request.body);
       const [inv] = await db
         .select()
         .from(schema.invitations)

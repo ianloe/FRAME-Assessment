@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { eq, desc, asc, isNull } from 'drizzle-orm';
 import { parse as parseCsv } from 'csv-parse/sync';
-import { stringify as stringifyCsv } from 'csv-stringify/sync';
+import { stringifySafeCsv } from '../services/csv.js';
 import { db, schema } from '../db/index.js';
 import { CreateAISystemSchema } from '@frame/shared';
 import { isEntityInScope } from '../services/scope.js';
@@ -162,7 +162,7 @@ export async function systemRoutes(app: FastifyInstance) {
       })
     );
 
-    const csv = stringifyCsv(
+    const csv = stringifySafeCsv(
       scoped.map((s) => ({
         id: s.id,
         name: s.name,
@@ -177,8 +177,7 @@ export async function systemRoutes(app: FastifyInstance) {
         targetMaturityLevel: s.targetMaturityLevel,
         aaefReference: s.aaefReference,
         aaefUrl: s.aaefUrl
-      })),
-      { header: true }
+      }))
     );
 
     await writeAuditLog({

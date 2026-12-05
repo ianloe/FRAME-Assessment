@@ -16,7 +16,7 @@ import {
 } from 'docx';
 import archiver from 'archiver';
 import { PassThrough } from 'node:stream';
-import { stringify as stringifyCsv } from 'csv-stringify/sync';
+import { stringifySafeCsv } from '../services/csv.js';
 import { db, schema } from '../db/index.js';
 import {
   DEFAULT_SCORING_CONFIG,
@@ -488,7 +488,7 @@ export async function reportRoutes(app: FastifyInstance) {
       }
     }
 
-    const csv = stringifyCsv(rows, { header: true });
+    const csv = stringifySafeCsv(rows);
     await writeAuditLog({
       actorId: auth.userId,
       actorRole: auth.role,
@@ -630,7 +630,7 @@ export async function reportRoutes(app: FastifyInstance) {
       };
     });
 
-    const csv = stringifyCsv(rows, { header: true });
+    const csv = stringifySafeCsv(rows);
     await writeAuditLog({
       actorId: auth.userId,
       actorRole: auth.role,

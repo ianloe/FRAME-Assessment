@@ -1,38 +1,100 @@
-import crypto from 'node:crypto';
+const PUBLIC_EXAMPLE_TOTP_KEYS = new Set([
+  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+]);
 
-function parseEncryptionKeys(raw: string): Record<string, Buffer> {
+const PUBLIC_EXAMPLE_DB_PASSWORDS = new Set([
+  '',
+  'frame_dev_password',
+  'replace-with-strong-db-password',
+  'postgres',
+  'password',
+  'changeme',
+  'change-me'
+]);
+
+const DEV_DEFAULT_TOTP_KEYS =
+  'v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+export function parseEncryptionKeys(raw: string): Record<string, Buffer> {
   const result: Record<string, Buffer> = {};
   for (const part of raw.split(',')) {
     const trimmed = part.trim();
     if (!trimmed) continue;
     const colonIdx = trimmed.indexOf(':');
-    if (colonIdx === -1) continue;
+    if (colonIdx <= 0) {
+      throw new Error('Invalid TOTP_ENCRYPTION_KEYS entry: expected <version>:<64-hex-chars>');
+    }
     const version = trimmed.slice(0, colonIdx).trim();
     const hexKey = trimmed.slice(colonIdx + 1).trim();
-    if (hexKey.length === 64) {
-      result[version] = Buffer.from(hexKey, 'hex');
-    } else {
-      result[version] = crypto.createHash('sha256').update(hexKey).digest();
+    if (!/^[0-9a-fA-F]{64}$/.test(hexKey)) {
+      throw new Error(`Invalid encryption key for version "${version}": must be exactly 64 hex characters`);
     }
+    result[version] = Buffer.from(hexKey, 'hex');
   }
   if (Object.keys(result).length === 0) {
-    result.v1 = crypto.createHash('sha256').update('dev-only-totp-key').digest();
+    throw new Error('TOTP_ENCRYPTION_KEYS must contain at least one valid <version>:<64-hex-chars> key');
   }
   return result;
 }
 
+export function validateProductionConfig(
+  env: Record<string, string | undefined> = process.env
+): void {
+  if ((env.NODE_ENV ?? 'development') !== 'production') {
+    return;
+  }
+
+  const rawKeys = env.TOTP_ENCRYPTION_KEYS?.trim();
+  if (!rawKeys) {
+    throw new Error('TOTP_ENCRYPTION_KEYS must be set in production');
+  }
+
+  const parsedKeys = parseEncryptionKeys(rawKeys);
+  const activeVersion = env.TOTP_ACTIVE_KEY_VERSION?.trim() || 'v1';
+  if (!parsedKeys[activeVersion]) {
+    throw new Error(`TOTP_ACTIVE_KEY_VERSION "${activeVersion}" is not present in TOTP_ENCRYPTION_KEYS`);
+  }
+
+  for (const [version, buf] of Object.entries(parsedKeys)) {
+    if (PUBLIC_EXAMPLE_TOTP_KEYS.has(buf.toString('hex').toLowerCase())) {
+      throw new Error(
+        `TOTP_ENCRYPTION_KEYS version "${version}" matches a public repository example key and is forbidden in production`
+      );
+    }
+  }
+
+  const dbUrlRaw = env.DATABASE_URL?.trim();
+  if (!dbUrlRaw) {
+    throw new Error('DATABASE_URL must be set in production');
+  }
+  let parsedDbUrl: URL;
+  try {
+    parsedDbUrl = new URL(dbUrlRaw);
+  } catch {
+    throw new Error('DATABASE_URL is not a valid URL');
+  }
+  const dbPassword = decodeURIComponent(parsedDbUrl.password ?? '');
+  if (PUBLIC_EXAMPLE_DB_PASSWORDS.has(dbPassword)) {
+    throw new Error(
+      'DATABASE_URL password is missing or matches a public repository example password and is forbidden in production'
+    );
+  }
+}
+
+validateProductionConfig(process.env);
+
+const nodeEnv = process.env.NODE_ENV ?? 'development';
+
 export const config = {
-  nodeEnv: process.env.NODE_ENV ?? 'development',
+  nodeEnv,
   port: Number(process.env.PORT ?? 3001),
   appBaseUrl: process.env.APP_BASE_URL ?? 'http://localhost:8080',
   corsOrigin: process.env.CORS_ORIGIN ?? 'http://localhost:8080',
   defaultTimezone: process.env.DEFAULT_TIMEZONE ?? 'Asia/Singapore',
   databaseUrl:
     process.env.DATABASE_URL ?? 'postgresql://frame:frame_dev_password@localhost:5432/frame_db',
-  sessionSecret: process.env.SESSION_SECRET ?? 'dev-session-secret-change-in-production-32chars',
   totpEncryptionKeys: parseEncryptionKeys(
-    process.env.TOTP_ENCRYPTION_KEYS ??
-      'v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    process.env.TOTP_ENCRYPTION_KEYS ?? (nodeEnv === 'production' ? '' : DEV_DEFAULT_TOTP_KEYS)
   ),
   totpActiveKeyVersion: process.env.TOTP_ACTIVE_KEY_VERSION ?? 'v1',
   webauthnRpName: process.env.WEBAUTHN_RP_NAME ?? 'FRAME Assessment Platform',
@@ -48,7 +110,7 @@ export const config = {
   smtpRequireTls:
     process.env.SMTP_REQUIRE_TLS !== undefined
       ? process.env.SMTP_REQUIRE_TLS === 'true'
-      : (process.env.NODE_ENV ?? 'development') === 'production',
+      : nodeEnv === 'production',
   smtpUser: process.env.SMTP_USER ?? '',
   smtpPass: process.env.SMTP_PASS ?? '',
   smtpFrom: process.env.SMTP_FROM ?? 'noreply@frame.local',

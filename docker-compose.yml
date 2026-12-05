@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-frame}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-frame_dev_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_DB: ${POSTGRES_DB:-frame_db}
     volumes:
       - frame_pgdata:/var/lib/postgresql/data
@@ -29,9 +29,8 @@ services:
       PORT: 3001
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8088}
       CORS_ORIGIN: ${CORS_ORIGIN:-https://frame.ianloehome.net,http://localhost:8088}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-frame}:${POSTGRES_PASSWORD:-frame_dev_password}@db:5432/${POSTGRES_DB:-frame_db}
-      SESSION_SECRET: ${SESSION_SECRET:-change-me-session-secret-at-least-32-chars-long}
-      TOTP_ENCRYPTION_KEYS: ${TOTP_ENCRYPTION_KEYS:-v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-frame}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:-frame_db}
+      TOTP_ENCRYPTION_KEYS: ${TOTP_ENCRYPTION_KEYS:?TOTP_ENCRYPTION_KEYS must be set}
       TOTP_ACTIVE_KEY_VERSION: ${TOTP_ACTIVE_KEY_VERSION:-v1}
       WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-FRAME Assessment Platform}
       WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-auto}

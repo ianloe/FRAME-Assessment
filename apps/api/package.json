@@ -11,6 +11,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
+    "keys:rotate": "tsx src/scripts/rotate-encryption-keys.ts",
     "test": "tsc -p tsconfig.json && node --test --test-concurrency=1 dist/__tests__/*.test.js"
   },
   "dependencies": {

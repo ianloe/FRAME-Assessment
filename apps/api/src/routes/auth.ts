@@ -262,44 +262,37 @@ export async function authRoutes(app: FastifyInstance) {
 
       const user = await db.transaction(async (tx) => {
         const [existing] = await tx
-          .select()
+          .select({ id: schema.users.id })
           .from(schema.users)
           .where(eq(schema.users.email, inv.email))
           .limit(1);
 
-        let createdUser;
         if (existing) {
-          const [updated] = await tx
-            .update(schema.users)
-            .set({ passwordHash, isActive: true, mustChangePassword: false, updatedAt: new Date() })
-            .where(eq(schema.users.id, existing.id))
-            .returning();
-          createdUser = updated;
-        } else {
-          const [inserted] = await tx
-            .insert(schema.users)
-            .values({
-              name: inv.name,
-              email: inv.email,
-              passwordHash,
-              role: inv.role,
-              isReviewer: inv.isReviewer,
-              isActive: true,
-              mustChangePassword: false
-            })
-            .returning();
-          createdUser = inserted;
+          return null;
+        }
 
-          const scope = inv.scopeJson;
-          for (const orgId of scope.organisationIds ?? []) {
-            await tx.insert(schema.userScopes).values({ userId: createdUser.id, organisationId: orgId });
-          }
-          for (const buId of scope.businessUnitIds ?? []) {
-            await tx.insert(schema.userScopes).values({ userId: createdUser.id, businessUnitId: buId });
-          }
-          for (const sysId of scope.aiSystemIds ?? []) {
-            await tx.insert(schema.userScopes).values({ userId: createdUser.id, aiSystemId: sysId });
-          }
+        const [inserted] = await tx
+          .insert(schema.users)
+          .values({
+            name: inv.name,
+            email: inv.email,
+            passwordHash,
+            role: inv.role,
+            isReviewer: inv.isReviewer,
+            isActive: true,
+            mustChangePassword: false
+          })
+          .returning();
+
+        const scope = inv.scopeJson;
+        for (const orgId of scope.organisationIds ?? []) {
+          await tx.insert(schema.userScopes).values({ userId: inserted.id, organisationId: orgId });
+        }
+        for (const buId of scope.businessUnitIds ?? []) {
+          await tx.insert(schema.userScopes).values({ userId: inserted.id, businessUnitId: buId });
+        }
+        for (const sysId of scope.aiSystemIds ?? []) {
+          await tx.insert(schema.userScopes).values({ userId: inserted.id, aiSystemId: sysId });
         }
 
         await tx
@@ -307,8 +300,12 @@ export async function authRoutes(app: FastifyInstance) {
           .set({ acceptedAt: new Date() })
           .where(eq(schema.invitations.id, inv.id));
 
-        return createdUser;
+        return inserted;
       });
+
+      if (!user) {
+        return reply.code(409).send({ error: 'An account with this email address already exists' });
+      }
 
       const { csrfSecret } = await createSession({
         userId: user.id,

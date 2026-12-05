@@ -288,6 +288,16 @@ export async function adminRoutes(app: FastifyInstance) {
       for (const sysId of body.aiSystemIds) {
         await tx.insert(schema.userScopes).values({ userId: inserted.id, aiSystemId: sysId });
       }
+      await tx
+        .update(schema.invitations)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(schema.invitations.email, body.email.toLowerCase()),
+            isNull(schema.invitations.acceptedAt),
+            isNull(schema.invitations.revokedAt)
+          )
+        );
       return inserted;
     });
 
@@ -416,6 +426,16 @@ export async function adminRoutes(app: FastifyInstance) {
         .update(schema.sessions)
         .set({ revokedAt: new Date() })
         .where(eq(schema.sessions.userId, id));
+      await db
+        .update(schema.invitations)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(schema.invitations.email, updated.email.toLowerCase()),
+            isNull(schema.invitations.acceptedAt),
+            isNull(schema.invitations.revokedAt)
+          )
+        );
     }
 
     await writeAuditLog({
@@ -538,7 +558,19 @@ export async function adminRoutes(app: FastifyInstance) {
       }
     }
 
-    await db.delete(schema.users).where(eq(schema.users.id, id));
+    await db.transaction(async (tx) => {
+      await tx
+        .update(schema.invitations)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(schema.invitations.email, target.email.toLowerCase()),
+            isNull(schema.invitations.acceptedAt),
+            isNull(schema.invitations.revokedAt)
+          )
+        );
+      await tx.delete(schema.users).where(eq(schema.users.id, id));
+    });
 
     await writeAuditLog({
       actorId: request.auth!.userId,

@@ -11,6 +11,7 @@ import {
   type ScoringConfig
 } from '@frame/shared';
 import { isEntityInScope } from '../services/scope.js';
+import { questionBelongsToQuestionnaire } from '../services/ownership.js';
 import { writeAuditLog } from '../services/audit.js';
 import { storageProvider } from '../services/storage.js';
 import { assertPermission, requireFullAuth } from '../middleware/auth.js';
@@ -353,6 +354,10 @@ export async function assessmentRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Approved or archived assessments are locked' });
     }
 
+    if (!(await questionBelongsToQuestionnaire(body.questionId, bundle.assessment.questionnaireVersionId))) {
+      return reply.code(400).send({ error: 'Question does not belong to this assessment questionnaire' });
+    }
+
     const [existing] = await db
       .select()
       .from(schema.responses)
@@ -685,6 +690,21 @@ export async function assessmentRoutes(app: FastifyInstance) {
     });
     if (!assertPermission(request, reply, 'assessment:answer', { inScope })) return;
 
+    if (!(await questionBelongsToQuestionnaire(body.questionId, bundle.assessment.questionnaireVersionId))) {
+      return reply.code(400).send({ error: 'Question does not belong to this assessment questionnaire' });
+    }
+
+    if (body.parentId) {
+      const [parentComment] = await db
+        .select({ id: schema.comments.id })
+        .from(schema.comments)
+        .where(and(eq(schema.comments.id, body.parentId), eq(schema.comments.assessmentId, id)))
+        .limit(1);
+      if (!parentComment) {
+        return reply.code(400).send({ error: 'Parent comment does not belong to this assessment' });
+      }
+    }
+
     const [comment] = await db
       .insert(schema.comments)
       .values({
@@ -733,6 +753,17 @@ export async function assessmentRoutes(app: FastifyInstance) {
       aiSystemId: bundle.aiSystem.id
     });
     if (!assertPermission(request, reply, 'assessment:answer', { inScope })) return;
+
+    if (body.responseId) {
+      const [respRow] = await db
+        .select({ id: schema.responses.id })
+        .from(schema.responses)
+        .where(and(eq(schema.responses.id, body.responseId), eq(schema.responses.assessmentId, id)))
+        .limit(1);
+      if (!respRow) {
+        return reply.code(400).send({ error: 'Response does not belong to this assessment' });
+      }
+    }
 
     const [ev] = await db
       .insert(schema.evidence)
@@ -788,6 +819,16 @@ export async function assessmentRoutes(app: FastifyInstance) {
     const description = fields.description?.value || '';
     const evidenceType = fields.evidenceType?.value || 'other';
     const responseId = fields.responseId?.value || null;
+    if (responseId) {
+      const [respRow] = await db
+        .select({ id: schema.responses.id })
+        .from(schema.responses)
+        .where(and(eq(schema.responses.id, responseId), eq(schema.responses.assessmentId, id)))
+        .limit(1);
+      if (!respRow) {
+        return reply.code(400).send({ error: 'Response does not belong to this assessment' });
+      }
+    }
 
     const stored = await storageProvider.save(buffer, filePart.filename, filePart.mimetype);
 

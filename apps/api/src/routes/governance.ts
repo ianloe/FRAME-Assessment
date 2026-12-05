@@ -11,6 +11,7 @@ import {
   FRAME_CHECKLIST_TEMPLATES
 } from '@frame/shared';
 import { isEntityInScope } from '../services/scope.js';
+import { validateAssessmentAndQuestionForSystem } from '../services/ownership.js';
 import { writeAuditLog } from '../services/audit.js';
 import { assertPermission, requireFullAuth } from '../middleware/auth.js';
 
@@ -214,6 +215,15 @@ export async function governanceRoutes(app: FastifyInstance) {
       aiSystemId: sys.id
     });
     if (!assertPermission(request, reply, 'action:create', { inScope })) return;
+
+    const ownershipCheck = await validateAssessmentAndQuestionForSystem(
+      body.aiSystemId,
+      body.assessmentId,
+      body.questionId
+    );
+    if (!ownershipCheck.ok) {
+      return reply.code(400).send({ error: ownershipCheck.error });
+    }
 
     const [created] = await db
       .insert(schema.actions)
@@ -494,6 +504,15 @@ export async function governanceRoutes(app: FastifyInstance) {
       aiSystemId: sys.id
     });
     if (!assertPermission(request, reply, 'audit_finding:create', { inScope })) return;
+
+    const ownershipCheck = await validateAssessmentAndQuestionForSystem(
+      body.aiSystemId,
+      body.assessmentId,
+      body.questionId
+    );
+    if (!ownershipCheck.ok) {
+      return reply.code(400).send({ error: ownershipCheck.error });
+    }
 
     const [created] = await db
       .insert(schema.auditFindings)

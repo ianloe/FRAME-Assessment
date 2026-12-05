@@ -6,6 +6,7 @@ import { stringify as stringifyCsv } from 'csv-stringify/sync';
 import { db, schema } from '../db/index.js';
 import { CreateAISystemSchema } from '@frame/shared';
 import { isEntityInScope } from '../services/scope.js';
+import { businessUnitBelongsToOrg } from '../services/ownership.js';
 import { writeAuditLog } from '../services/audit.js';
 import { assertPermission, requireFullAuth, requireStepUp } from '../middleware/auth.js';
 
@@ -289,6 +290,10 @@ export async function systemRoutes(app: FastifyInstance) {
     });
     if (!assertPermission(request, reply, 'ai_system:create', { inScope })) return;
 
+    if (!(await businessUnitBelongsToOrg(body.organisationId, body.businessUnitId))) {
+      return reply.code(400).send({ error: 'Business unit does not belong to the specified organisation' });
+    }
+
     const [created] = await db
       .insert(schema.aiSystems)
       .values({
@@ -340,6 +345,18 @@ export async function systemRoutes(app: FastifyInstance) {
     if (!assertPermission(request, reply, 'ai_system:edit', { inScope })) return;
 
     const body = CreateAISystemSchema.partial().parse(request.body);
+    const destOrgId = body.organisationId ?? existing.organisationId;
+    const destBuId = body.businessUnitId !== undefined ? body.businessUnitId : existing.businessUnitId;
+    const destInScope = isEntityInScope(auth.role, auth.scopes, {
+      organisationId: destOrgId,
+      businessUnitId: destBuId,
+      aiSystemId: existing.id
+    });
+    if (!assertPermission(request, reply, 'ai_system:edit', { inScope: destInScope })) return;
+    if (!(await businessUnitBelongsToOrg(destOrgId, destBuId))) {
+      return reply.code(400).send({ error: 'Business unit does not belong to the specified organisation' });
+    }
+
     const [updated] = await db
       .update(schema.aiSystems)
       .set({
@@ -446,6 +463,9 @@ export async function systemRoutes(app: FastifyInstance) {
         businessUnitId: item.businessUnitId ?? null
       });
       if (!assertPermission(request, reply, 'ai_system:create', { inScope })) return;
+      if (!(await businessUnitBelongsToOrg(item.organisationId, item.businessUnitId))) {
+        return reply.code(400).send({ error: 'Business unit does not belong to the specified organisation' });
+      }
 
       const [created] = await db
         .insert(schema.aiSystems)

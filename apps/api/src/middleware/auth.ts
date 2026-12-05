@@ -259,6 +259,32 @@ export async function requireStepUp(request: FastifyRequest, reply: FastifyReply
   }
 }
 
+export async function requireMfaEnrolmentAuth(request: FastifyRequest, reply: FastifyReply) {
+  await authenticateRequest(request, reply);
+  if (reply.sent || !request.auth) return;
+
+  if (!request.auth.hasMfaEnrolled) {
+    return;
+  }
+
+  if (!request.auth.mfaVerified) {
+    return reply.code(403).send({
+      error: 'Multi-factor authentication verification required before modifying MFA factors',
+      code: 'MFA_VERIFICATION_REQUIRED'
+    });
+  }
+
+  const policy = await getSetting<SecurityPolicy>('security_policy', DEFAULT_SECURITY_POLICY);
+  const verifiedAt = request.auth.stepUpVerifiedAt;
+  const windowMs = policy.stepUpWindowMinutes * 60 * 1000;
+  if (!verifiedAt || Date.now() - verifiedAt.getTime() > windowMs) {
+    return reply.code(403).send({
+      error: 'Step-up re-authentication required to modify MFA factors',
+      code: 'STEP_UP_REQUIRED'
+    });
+  }
+}
+
 export function assertPermission(
   request: FastifyRequest,
   reply: FastifyReply,

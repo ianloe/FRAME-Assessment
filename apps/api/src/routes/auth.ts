@@ -33,6 +33,7 @@ import {
   authenticateRequest,
   createSession,
   requireFullAuth,
+  requireMfaEnrolmentAuth,
   requireStepUp,
   rotateSession
 } from '../middleware/auth.js';
@@ -583,7 +584,7 @@ export async function authRoutes(app: FastifyInstance) {
   });
 
   // --- TOTP Enrolment & Verification ---
-  app.post('/api/auth/mfa/totp/setup', { preHandler: authenticateRequest }, async (request) => {
+  app.post('/api/auth/mfa/totp/setup', { preHandler: requireMfaEnrolmentAuth }, async (request) => {
     const auth = request.auth!;
     const secret = new OTPAuth.Secret({ size: 20 });
     const totp = new OTPAuth.TOTP({
@@ -596,23 +597,60 @@ export async function authRoutes(app: FastifyInstance) {
     });
 
     const { encryptedSecret, keyVersion } = encryptTotpSecret(secret.base32);
-    await db
-      .insert(schema.totpSecrets)
-      .values({
+    const now = new Date();
+    const [existing] = await db
+      .select()
+      .from(schema.totpSecrets)
+      .where(eq(schema.totpSecrets.userId, auth.userId))
+      .limit(1);
+
+    if (existing) {
+      if (existing.verified) {
+        // Keep the active TOTP secret intact until the new pending secret is verified
+        await db
+          .update(schema.totpSecrets)
+          .set({
+            pendingEncryptedSecret: encryptedSecret,
+            pendingKeyVersion: keyVersion,
+            pendingCreatedAt: now,
+            updatedAt: now
+          })
+          .where(eq(schema.totpSecrets.id, existing.id));
+      } else {
+        await db
+          .update(schema.totpSecrets)
+          .set({
+            encryptedSecret,
+            keyVersion,
+            verified: false,
+            pendingEncryptedSecret: encryptedSecret,
+            pendingKeyVersion: keyVersion,
+            pendingCreatedAt: now,
+            updatedAt: now
+          })
+          .where(eq(schema.totpSecrets.id, existing.id));
+      }
+    } else {
+      await db.insert(schema.totpSecrets).values({
         userId: auth.userId,
         encryptedSecret,
         keyVersion,
-        verified: false
-      })
-      .onConflictDoUpdate({
-        target: schema.totpSecrets.userId,
-        set: {
-          encryptedSecret,
-          keyVersion,
-          verified: false,
-          updatedAt: new Date()
-        }
+        verified: false,
+        pendingEncryptedSecret: encryptedSecret,
+        pendingKeyVersion: keyVersion,
+        pendingCreatedAt: now
       });
+    }
+
+    await writeAuditLog({
+      actorId: auth.userId,
+      actorRole: auth.role,
+      action: 'auth.totp_setup_initiated',
+      entityType: 'user',
+      entityId: auth.userId,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'] ?? ''
+    });
 
     const otpauthUrl = totp.toString();
     const qrDataUrl = await QRCode.toDataURL(otpauthUrl);
@@ -624,7 +662,7 @@ export async function authRoutes(app: FastifyInstance) {
     };
   });
 
-  app.post('/api/auth/mfa/totp/verify-setup', { preHandler: authenticateRequest }, async (request, reply) => {
+  app.post('/api/auth/mfa/totp/verify-setup', { preHandler: requireMfaEnrolmentAuth }, async (request, reply) => {
     const auth = request.auth!;
     const { code } = z.object({ code: z.string().regex(/^\d{6}$/) }).parse(request.body);
 
@@ -633,11 +671,13 @@ export async function authRoutes(app: FastifyInstance) {
       .from(schema.totpSecrets)
       .where(eq(schema.totpSecrets.userId, auth.userId))
       .limit(1);
-    if (!record) {
+    const encToVerify = record?.pendingEncryptedSecret ?? (record && !record.verified ? record.encryptedSecret : null);
+    const verToVerify = record?.pendingKeyVersion ?? (record && !record.verified ? record.keyVersion : null);
+    if (!record || !encToVerify || !verToVerify) {
       return reply.code(400).send({ error: 'TOTP setup has not been initiated' });
     }
 
-    const plainSecret = decryptTotpSecret(record.encryptedSecret, record.keyVersion);
+    const plainSecret = decryptTotpSecret(encToVerify, verToVerify);
     const totp = new OTPAuth.TOTP({
       issuer: 'FRAME Assessment Platform',
       label: auth.email,
@@ -652,9 +692,18 @@ export async function authRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Invalid verification code' });
     }
 
+    const wasVerified = record.verified;
     await db
       .update(schema.totpSecrets)
-      .set({ verified: true, updatedAt: new Date() })
+      .set({
+        encryptedSecret: encToVerify,
+        keyVersion: verToVerify,
+        verified: true,
+        pendingEncryptedSecret: null,
+        pendingKeyVersion: null,
+        pendingCreatedAt: null,
+        updatedAt: new Date()
+      })
       .where(eq(schema.totpSecrets.id, record.id));
 
     const recoveryCodes = await generateRecoveryCodesForUser(auth.userId);
@@ -663,11 +712,19 @@ export async function authRoutes(app: FastifyInstance) {
     await writeAuditLog({
       actorId: auth.userId,
       actorRole: auth.role,
-      action: 'auth.totp_enrolled',
+      action: wasVerified ? 'auth.totp_replaced' : 'auth.totp_enrolled',
       entityType: 'user',
       entityId: auth.userId,
       ipAddress: request.ip,
       userAgent: request.headers['user-agent'] ?? ''
+    });
+
+    await emailProvider.send({
+      to: auth.email,
+      subject: wasVerified ? 'FRAME: Authenticator app replaced' : 'FRAME: Authenticator app enrolled',
+      text: wasVerified
+        ? 'Your FRAME Assessment Platform authenticator app (TOTP) was replaced. If you did not make this change, contact your administrator immediately.'
+        : 'An authenticator app (TOTP) has been enrolled on your FRAME Assessment Platform account. If you did not make this change, contact your administrator immediately.'
     });
 
     return { ok: true, recoveryCodes };
@@ -798,11 +855,16 @@ export async function authRoutes(app: FastifyInstance) {
       ipAddress: request.ip,
       userAgent: request.headers['user-agent'] ?? ''
     });
+    await emailProvider.send({
+      to: auth.email,
+      subject: 'FRAME: Recovery codes regenerated',
+      text: 'Your FRAME Assessment Platform MFA recovery codes were regenerated. If you did not make this change, contact your administrator immediately.'
+    });
     return { recoveryCodes };
   });
 
   // --- Passkeys (WebAuthn / FIDO2) ---
-  app.post('/api/auth/passkey/register/options', { preHandler: authenticateRequest }, async (request) => {
+  app.post('/api/auth/passkey/register/options', { preHandler: requireMfaEnrolmentAuth }, async (request) => {
     const auth = request.auth!;
     const { rpID } = getWebAuthnContext(request);
     const existing = await db
@@ -840,7 +902,7 @@ export async function authRoutes(app: FastifyInstance) {
     return options;
   });
 
-  app.post('/api/auth/passkey/register/verify', { preHandler: authenticateRequest }, async (request, reply) => {
+  app.post('/api/auth/passkey/register/verify', { preHandler: requireMfaEnrolmentAuth }, async (request, reply) => {
     const auth = request.auth!;
     const body = z
       .object({
@@ -911,6 +973,12 @@ export async function authRoutes(app: FastifyInstance) {
       ipAddress: request.ip,
       userAgent: request.headers['user-agent'] ?? '',
       afterJson: { friendlyName: body.friendlyName }
+    });
+
+    await emailProvider.send({
+      to: auth.email,
+      subject: 'FRAME: Passkey added to your account',
+      text: `A new passkey (${body.friendlyName}) was registered on your FRAME Assessment Platform account. If you did not make this change, contact your administrator immediately.`
     });
 
     return { ok: true, csrfToken: request.auth!.csrfSecret };
@@ -1125,6 +1193,11 @@ export async function authRoutes(app: FastifyInstance) {
       entityId: id,
       ipAddress: request.ip,
       userAgent: request.headers['user-agent'] ?? ''
+    });
+    await emailProvider.send({
+      to: auth.email,
+      subject: 'FRAME: Passkey removed from your account',
+      text: `A passkey (${updated.friendlyName}) was removed from your FRAME Assessment Platform account. If you did not make this change, contact your administrator immediately.`
     });
     return { ok: true };
   });

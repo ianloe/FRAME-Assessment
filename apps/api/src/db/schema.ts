@@ -174,6 +174,9 @@ export const totpSecrets = pgTable('totp_secrets', {
   encryptedSecret: text('encrypted_secret').notNull(),
   keyVersion: text('key_version').notNull().default('v1'),
   verified: boolean('verified').notNull().default(false),
+  pendingEncryptedSecret: text('pending_encrypted_secret'),
+  pendingKeyVersion: text('pending_key_version'),
+  pendingCreatedAt: timestamp('pending_created_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull()
 });

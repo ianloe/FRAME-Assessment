@@ -841,9 +841,32 @@ export async function adminRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: 'Published questionnaire versions are immutable' });
     }
 
+    const ScoringConfigSchema = z
+      .object({
+        aggregationMethod: z.literal('weighted_mean'),
+        weakestLinkCapEnabled: z.boolean(),
+        weakestLinkMaxDelta: z.number().min(0).max(4),
+        rationaleRequiredAboveRating: z.number().int().min(1).max(4),
+        defaultTargetMaturityLevel: z.number().min(1).max(4),
+        bands: z
+          .array(
+            z
+              .object({
+                minScore: z.number().min(0).max(4),
+                maxScore: z.number().min(0).max(4),
+                label: z.string().trim().min(1).max(200),
+                guidance: z.string().trim().max(4000)
+              })
+              .strict()
+          )
+          .min(1)
+          .max(10)
+      })
+      .strict();
+
     const body = z
       .object({
-        scoringConfigJson: z.any().optional(),
+        scoringConfigJson: ScoringConfigSchema.optional(),
         questionUpdates: z
           .array(
             z.object({

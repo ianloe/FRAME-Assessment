@@ -427,11 +427,32 @@ export async function governanceRoutes(app: FastifyInstance) {
     });
     if (!assertPermission(request, reply, 'checklist:edit', { inScope })) return;
 
+    const ChecklistItemSchema = z
+      .object({
+        code: z.string().trim().min(1).max(40),
+        sectionGroup: z.string().trim().max(120).optional(),
+        text: z.string().trim().min(1).max(2000),
+        status: z.enum(['pending', 'complete', 'na']),
+        namedIndividual: z.string().trim().max(200).optional(),
+        notes: z.string().trim().max(2000).optional()
+      })
+      .strict();
+
+    const ChecklistSignoffSchema = z
+      .object({
+        signedBy: z.string().trim().min(1).max(200).optional(),
+        role: z.string().trim().max(100).optional(),
+        signedAt: z.string().trim().max(100).optional(),
+        notes: z.string().trim().max(2000).optional()
+      })
+      .strict();
+
     const body = z
       .object({
-        itemsJson: z.array(z.any()),
-        signoffJson: z.any().optional()
+        itemsJson: z.array(ChecklistItemSchema).max(200),
+        signoffJson: ChecklistSignoffSchema.nullable().optional()
       })
+      .strict()
       .parse(request.body);
 
     const allDone = body.itemsJson.every((i) => i.status === 'complete' || i.status === 'na');

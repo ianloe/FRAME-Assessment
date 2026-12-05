@@ -19,7 +19,9 @@ describe('C1: MFA factor enrolment and replacement protection', () => {
   const password = 'StrongTestPass2026!@#';
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const enrolledEmail = `c1-enrolled-${suffix}@frame.local`;
+  const enrolledEmail2 = `c1-enrolled2-${suffix}@frame.local`;
   let enrolledSecretBase32 = '';
+  let enrolledSecret2Base32 = '';
   const freshEmail = `c1-fresh-${suffix}@frame.local`;
 
   before(async () => {
@@ -45,6 +47,17 @@ describe('C1: MFA factor enrolment and replacement protection', () => {
       userId: enrolledUser.id,
       encryptedSecret,
       keyVersion,
+      verified: true
+    });
+
+    const enrolledUser2 = await createUser(enrolledEmail2, 'C1 Enrolled 2', 'admin');
+    const secret2 = new OTPAuth.Secret({ size: 20 });
+    enrolledSecret2Base32 = secret2.base32;
+    const enc2 = encryptTotpSecret(enrolledSecret2Base32);
+    await db.insert(schema.totpSecrets).values({
+      userId: enrolledUser2.id,
+      encryptedSecret: enc2.encryptedSecret,
+      keyVersion: enc2.keyVersion,
       verified: true
     });
 
@@ -145,7 +158,7 @@ describe('C1: MFA factor enrolment and replacement protection', () => {
     const loginRes = await app.inject({
       method: 'POST',
       url: '/api/auth/login',
-      payload: { email: enrolledEmail, password }
+      payload: { email: enrolledEmail2, password }
     });
     assert.equal(loginRes.statusCode, 200);
     let cookie = extractCookie(loginRes.headers['set-cookie']);
@@ -155,7 +168,7 @@ describe('C1: MFA factor enrolment and replacement protection', () => {
       algorithm: 'SHA1',
       digits: 6,
       period: 30,
-      secret: OTPAuth.Secret.fromBase32(enrolledSecretBase32)
+      secret: OTPAuth.Secret.fromBase32(enrolledSecret2Base32)
     });
 
     const mfaRes = await app.inject({
@@ -176,13 +189,13 @@ describe('C1: MFA factor enrolment and replacement protection', () => {
     });
     assert.equal(setupRes.statusCode, 200);
     const { manualKey: pendingKey } = setupRes.json() as { manualKey: string };
-    assert.notEqual(pendingKey, enrolledSecretBase32);
+    assert.notEqual(pendingKey, enrolledSecret2Base32);
 
     // Before verify-setup is called, the old TOTP secret must still be active in DB
     const [enrolledUser] = await db
       .select()
       .from(schema.users)
-      .where(eq(schema.users.email, enrolledEmail))
+      .where(eq(schema.users.email, enrolledEmail2))
       .limit(1);
     const [totpRow] = await db
       .select()

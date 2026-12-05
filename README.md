@@ -4,7 +4,9 @@
   <img src="apps/web/public/frame-logo.png" alt="FRAME Logo" width="96" />
 </p>
 
-A production-quality, multi-user enterprise AI governance assessment, review, and audit platform built around **FRAME** ("A governance framework for enterprise AI deployment", by Ian Loe, Tactics Solutions, licensed CC BY-NC 4.0).
+A production-quality, multi-user enterprise AI governance assessment, review, and audit platform built around **[FRAME](https://github.com/ianloe/FRAME)** ("A governance framework for enterprise AI deployment", by Ian Loe, Tactics Solutions, licensed CC BY-NC 4.0).
+
+This repository is the companion assessment platform for the official FRAME framework repository at [https://github.com/ianloe/FRAME](https://github.com/ianloe/FRAME).
 
 ## Key Features
 
@@ -72,4 +74,4 @@ A production-quality, multi-user enterprise AI governance assessment, review, an
 ## Attribution & Licence
 
 - Application source code: [MIT License](LICENSE)
-- FRAME governance framework content: [CC BY-NC 4.0](NOTICE) by Ian Loe, Tactics Solutions (`https://github.com/ianloe/FRAME`)
+- FRAME governance framework content: [CC BY-NC 4.0](NOTICE) by Ian Loe, Tactics Solutions ([ianloe/FRAME](https://github.com/ianloe/FRAME))

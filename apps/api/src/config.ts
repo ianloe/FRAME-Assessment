@@ -170,5 +170,6 @@ export const config = {
   smtpFrom: process.env.SMTP_FROM ?? 'noreply@frame.local',
   storageDriver: process.env.STORAGE_DRIVER ?? 'local',
   uploadDir: process.env.UPLOAD_DIR ?? './uploads',
-  maxUploadBytes: Number(process.env.MAX_UPLOAD_BYTES ?? 10 * 1024 * 1024)
+  maxUploadBytes: Number(process.env.MAX_UPLOAD_BYTES ?? 10 * 1024 * 1024),
+  antivirusHookUrl: process.env.ANTIVIRUS_HOOK_URL ?? ''
 };

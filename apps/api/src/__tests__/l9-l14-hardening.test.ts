@@ -11,6 +11,7 @@ import { db, schema } from '../db/index.js';
 import { runMigrations } from '../db/migrate.js';
 import { runSeed } from '../db/seed.js';
 import { encryptTotpSecret, generateOpaqueToken, hashPassword, sha256Hex } from '../services/crypto.js';
+import { writeAuditLog } from '../services/audit.js';
 import { LocalStorageProvider } from '../services/storage.js';
 import { DEFAULT_AI_INSIGHTS_CONFIG } from '../routes/aiInsights.js';
 import { setSetting } from '../services/settings.js';
@@ -158,19 +159,15 @@ describe('L9-L14: OOXML/AV, token logging, /api/docs, audit logging, scoping, CI
       .returning();
     draftQId = draftQv.id;
 
-    // Write an audit log entry for sysB (Org B)
-    await db.insert(schema.auditLogs).values({
-      seq: Math.floor(Date.now() / 10) + 900000,
+    // Write a valid audit log entry for sysB (Org B)
+    await writeAuditLog({
       actorId: userBId,
       actorRole: 'user',
       action: 'ai_system.create',
       entityType: 'ai_system',
       entityId: sysBId,
       ipAddress: '127.0.0.1',
-      userAgent: 'test',
-      prevHash: '0'.repeat(64),
-      rowHash: '0'.repeat(64),
-      hashVersion: 1
+      userAgent: 'test'
     });
   });
 

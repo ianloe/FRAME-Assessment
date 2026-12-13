@@ -43,8 +43,17 @@ This repository is the companion assessment platform for the official FRAME fram
    - OpenAPI / Swagger Docs: `http://localhost:8088/api/docs`
    - MailHog (local development override only): `http://127.0.0.1:8025`
 
-4. Optional Demo Dataset:
-   Set `SEED_DEMO=true` in `.env` (or pass `SEED_DEMO=true docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build`) in development to seed a demo organisation, three AI systems, sample assessments, actions, and demo accounts.
+4. Optional Demo Dataset (default install is empty):
+   By default, `SEED_DEMO=false` so a fresh installation starts with an empty workspace (only the `FRAME v1.0` questionnaire and the bootstrap Admin account are created).
+   - **Base demo dataset (development only)**: Set `SEED_DEMO=true` in `.env` (or run `SEED_DEMO=true docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build`) to seed `Meridian Financial Group (Demo)`, three AI systems, sample assessments, actions, and temporary-password demo accounts (printed once to `api` logs). `SEED_DEMO=true` is refused when `NODE_ENV=production`.
+   - **Extended multi-organisation demo dataset**: After the base demo dataset exists, you can populate additional realistic organisations, business units, AI systems, historical maturity trends, actions, audit findings, checklists, and comments using [seed-rich-demo.ts](apps/api/src/scripts/seed-rich-demo.ts):
+     ```bash
+     # Inside Docker Compose:
+     docker compose exec api node apps/api/dist/scripts/seed-rich-demo.js
+
+     # Or locally from the repository root (with DATABASE_URL set):
+     npm run db:seed:demo --workspace=apps/api
+     ```
 
 ## Email & MailHog (Local Development)
 

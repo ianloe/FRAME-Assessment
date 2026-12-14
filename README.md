@@ -82,5 +82,5 @@ This repository is the companion assessment platform for the official FRAME fram
 
 ## Attribution & Licence
 
-- Application source code: [MIT License](LICENSE)
+- Application source code: [Apache License 2.0](LICENSE)
 - FRAME governance framework content: [CC BY-NC 4.0](NOTICE) by Ian Loe, Tactics Solutions ([ianloe/FRAME](https://github.com/ianloe/FRAME))

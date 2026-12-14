@@ -233,7 +233,7 @@ describe('FRAME API Integration Tests', () => {
     assert.equal(detailRes.statusCode, 200);
     const dims = detailRes.json().dimensions as Array<{ questions: Array<{ id: string }> }>;
     const allQs = dims.flatMap((d) => d.questions);
-    assert.equal(allQs.length, 40);
+    assert.equal(allQs.length, 58);
 
     for (const q of allQs) {
       const saveRes = await app.inject({
@@ -276,7 +276,7 @@ describe('FRAME API Integration Tests', () => {
       method: 'POST',
       url: `/api/assessments/${assessmentId}/review`,
       headers: { cookie: reviewerCookie, 'x-csrf-token': reviewerCsrf },
-      payload: { decision: 'approved', reason: 'Independent review verified all 40 indicators.' }
+      payload: { decision: 'approved', reason: 'Independent review verified all 58 indicators.' }
     });
     assert.equal(revRes.statusCode, 200);
     assert.equal(revRes.json().status, 'approved');

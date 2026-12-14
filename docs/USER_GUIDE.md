@@ -1,7 +1,7 @@
 # User Guide
 
 ## For Administrators
-Administrators configure organisations, invite users, manage security policy, version the FRAME questionnaire, and monitor system health. See [ADMIN_GUIDE.md](ADMIN_GUIDE.md) for full details.
+Administrators configure organisations, invite users, manage security policy, version and inspect FRAME questionnaires (click any version under **Administration -> Questionnaires** to expand its dimensions and indicators), archive/delete AI systems from **Edit Profile -> Delete System** (step-up re-authentication required), and monitor system health. See [ADMIN_GUIDE.md](ADMIN_GUIDE.md) for full details.
 
 ## For Governance Practitioners & Reviewers (User Role)
 1. **Accepting your invitation**: Open the invitation link from your email, set a strong password (12+ characters), and enrol a Passkey or TOTP authenticator.

@@ -10,9 +10,9 @@ This repository is the companion assessment platform for the official FRAME fram
 
 ## Key Features
 
-- **Five FRAME Dimensions**: Assesses **Focus**, **Roles**, **Authority**, **Metrics**, and **Evaluation** across 40 indicators (`F1` to `E9`) and 4 maturity levels (`Initial`, `Developing`, `Defined`, `Optimising`).
+- **Five FRAME Dimensions**: Assesses **Focus**, **Roles**, **Authority**, **Metrics**, and **Evaluation** across 58 deployment indicators in **FRAME v1.1** (`F1`–`F10`, `R1`–`R10`, `A1`–`A15`, `M1`–`M10`, `E1`–`E13`; with `FRAME v1.0` retained for historical assessments) and 4 maturity levels (`Initial`, `Developing`, `Defined`, `Optimising`).
 - **Role-Aware Portfolio Dashboard**: Recharts 5-dimension radar chart, AI systems by dimension heatmap, maturity trend over time, and filters by organisation, risk tier, and lifecycle stage.
-- **AI System Register**: Full CRUD, CSV bulk import with validation preview, CSV export, AAEF cross-reference, and per-system **A4 PDF Governance Dossier** export.
+- **AI System Register**: Full CRUD (including Admin-only archive/delete with step-up re-authentication from **Edit Profile**), CSV bulk import with validation preview, CSV export, AAEF cross-reference, and per-system **A4 PDF Governance Dossier** export.
 - **Guided Assessment Wizard**: Left-hand dimension navigator, autosave, optimistic locking, cloning with diff highlighting, evidence uploads (local volume behind a `StorageProvider` interface), threaded comments, and transparent score derivation.
 - **Four-Eyes Review Workflow**: Draft, In progress, Submitted, In review, Changes requested, and Approved (locked immutable snapshot; authors cannot approve their own submissions).
 - **Remediation Actions & Implementation Checklists**: Suggested actions from low-scoring indicators plus Pre-Deployment and Operational FRAME checklists.
@@ -44,7 +44,7 @@ This repository is the companion assessment platform for the official FRAME fram
    - MailHog (local development override only): `http://127.0.0.1:8025`
 
 4. Optional Demo Dataset (default install is empty):
-   By default, `SEED_DEMO=false` so a fresh installation starts with an empty workspace (only the `FRAME v1.0` questionnaire and the bootstrap Admin account are created).
+   By default, `SEED_DEMO=false` so a fresh installation starts with an empty workspace (only the `FRAME v1.0` and `FRAME v1.1` questionnaires and the bootstrap Admin account are created).
    - **Base demo dataset (development only)**: Set `SEED_DEMO=true` in `.env` (or run `SEED_DEMO=true docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build`) to seed `Meridian Financial Group (Demo)`, three AI systems, sample assessments, actions, and temporary-password demo accounts (printed once to `api` logs). `SEED_DEMO=true` is refused when `NODE_ENV=production`.
    - **Extended multi-organisation demo dataset**: After the base demo dataset exists, you can populate additional realistic organisations, business units, AI systems, historical maturity trends, actions, audit findings, checklists, and comments using [seed-rich-demo.ts](apps/api/src/scripts/seed-rich-demo.ts):
      ```bash
@@ -67,7 +67,7 @@ This repository is the companion assessment platform for the official FRAME fram
 
 - **Frontend (`apps/web`)**: React 19, TypeScript, Vite, Tailwind CSS, React Router, TanStack Query, React Hook Form, Zod, Recharts, SimpleWebAuthn browser client, `vite-plugin-pwa`.
 - **Backend (`apps/api`)**: Node.js, TypeScript, Fastify, Zod validation, OpenAPI (`/api/docs`), Drizzle ORM, Argon2id, SimpleWebAuthn server, AES-256-GCM encrypted TOTP secrets, PDFKit & DOCX A4 report generators, ZIP Audit Pack exporter.
-- **Shared (`packages/shared`)**: Single source of truth for RBAC permissions, FRAME scoring engine, FRAME v1.0 questionnaire & checklists, and Zod schemas.
+- **Shared (`packages/shared`)**: Single source of truth for RBAC permissions, FRAME scoring engine, FRAME v1.0 & v1.1 questionnaires & checklists, and Zod schemas.
 - **Database**: PostgreSQL 16 with versioned SQL migrations in `apps/api/drizzle/`.
 
 ## Documentation

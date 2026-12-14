@@ -60,7 +60,7 @@ const SECTIONS: ManualSection[] = [
       'Click Register AI System to add a new AI deployment with its Organisation, Business Unit, Department, Risk Tier, Target Maturity Level, and optional AAEF reference.',
       'Use the filter bar to filter by Business Unit, Department, Risk Tier, Lifecycle Stage, Completeness (0%, 1-99%, 100%), Assessment Status, or free-text search.',
       'Use Import CSV for bulk onboarding with row-by-row validation preview, or Export CSV to download the filtered inventory.',
-      'Open any AI system card to view or edit its profile, generate an A4 PDF Governance Dossier, run FRAME Implementation Checklists, or start a new assessment.'
+      'Open any AI system card to view or edit its profile, generate an A4 PDF Governance Dossier, run FRAME Implementation Checklists, or start a new assessment. Administrators can also archive/delete a system from Edit Profile -> Delete System (step-up re-authentication required; audit logs are preserved).'
     ]
   },
   {
@@ -70,7 +70,7 @@ const SECTIONS: ManualSection[] = [
     audience: 'Admin & User',
     route: '/assessments',
     summary:
-      'Guided 5-dimension assessment wizard covering Focus (F1-F7), Roles (R1-R8), Authority (A1-A8), Metrics (M1-M8), and Evaluation (E1-E9) with transparent score derivation.',
+      'Guided 5-dimension FRAME v1.1 assessment wizard covering 58 deployment indicators across Focus (F1-F10), Roles (R1-R10), Authority (A1-A15), Metrics (M1-M10), and Evaluation (E1-E13) with transparent score derivation.',
     steps: [
       'Open an AI System and click New Assessment. Choose Full (all 5 dimensions) or Partial (selected dimensions) and select the assessment type (Baseline, Pre-deployment, Periodic review, Post-incident).',
       'Use the left dimension navigator to move across Focus, Roles, Authority, Metrics, and Evaluation. Responses autosave with optimistic locking to prevent concurrent edit conflicts.',
@@ -150,7 +150,7 @@ const SECTIONS: ManualSection[] = [
       'Under Users & Invitations, either Create User Directly (Initial Password, No Email) for immediate onboarding, or Invite New User (Email Link) to send a 72-hour single-use invitation.',
       'In local Docker development, outgoing invitation and password reset emails are captured by MailHog at http://localhost:8025 rather than sent externally.',
       'Under View as Role Matrix, inspect the live RBAC permissions table generated directly from server permission definitions.',
-      'Under Questionnaires, clone FRAME v1.0 to a draft version to customise indicator weights or scoring thresholds, then publish when ready.'
+      'Under Questionnaires, click any FRAME Questionnaire Version (such as FRAME v1.1 or FRAME v1.0) to expand and inspect its dimensions and indicators, or clone a version to a draft to customise indicator weights or scoring thresholds, then publish when ready.'
     ]
   }
 ];

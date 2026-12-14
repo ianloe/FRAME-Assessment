@@ -8,8 +8,10 @@ import {
   DEFAULT_SCORING_CONFIG,
   FRAME_MATURITY_LEVELS,
   FRAME_V1_DIMENSIONS,
+  FRAME_V1_1_DIMENSIONS,
   FRAME_CHECKLIST_TEMPLATES,
-  calculateAssessmentScore
+  calculateAssessmentScore,
+  type FrameDimensionSeed
 } from '@frame/shared';
 import { generateOpaqueToken, hashPassword, sha256Hex } from '../services/crypto.js';
 import { writeAuditLog } from '../services/audit.js';
@@ -19,6 +21,72 @@ import {
   DEFAULT_TAXONOMY_SETTINGS,
   setSetting
 } from '../services/settings.js';
+
+async function ensureQuestionnaireVersion(
+  versionLabel: string,
+  notes: string,
+  dimensionsSeed: readonly FrameDimensionSeed[]
+): Promise<string> {
+  const [existing] = await db
+    .select()
+    .from(schema.questionnaireVersions)
+    .where(eq(schema.questionnaireVersions.versionLabel, versionLabel))
+    .limit(1);
+
+  if (existing) return existing.id;
+
+  const [qv] = await db
+    .insert(schema.questionnaireVersions)
+    .values({
+      versionLabel,
+      status: 'published',
+      notes,
+      maturityLevelsJson: FRAME_MATURITY_LEVELS,
+      scoringConfigJson: DEFAULT_SCORING_CONFIG,
+      publishedAt: new Date()
+    })
+    .returning();
+
+  for (const dim of dimensionsSeed) {
+    const [insertedDim] = await db
+      .insert(schema.dimensions)
+      .values({
+        questionnaireVersionId: qv.id,
+        code: dim.code,
+        name: dim.name,
+        description: dim.description,
+        orderIndex: dim.orderIndex,
+        levelDescriptorsJson: dim.levelDescriptors
+      })
+      .returning();
+
+    for (let i = 0; i < dim.questions.length; i++) {
+      const q = dim.questions[i];
+      await db.insert(schema.questions).values({
+        dimensionId: insertedDim.id,
+        code: q.code,
+        text: q.text,
+        guidance: q.guidance,
+        helpText: q.helpText,
+        evidenceExpectations: q.evidenceExpectations,
+        weight: q.weight,
+        answerType: q.answerType,
+        applicabilityCondition: q.applicabilityCondition ?? null,
+        orderIndex: i + 1
+      });
+    }
+  }
+
+  await writeAuditLog({
+    actorRole: 'system',
+    action: 'questionnaire.seed',
+    entityType: 'questionnaire_version',
+    entityId: qv.id,
+    afterJson: { versionLabel }
+  });
+
+  return qv.id;
+}
 
 export async function runSeed() {
   // 1. Default settings (only if not yet set)
@@ -33,65 +101,17 @@ export async function runSeed() {
     await setSetting('taxonomy', DEFAULT_TAXONOMY_SETTINGS);
   }
 
-  // 2. Seed FRAME v1.0 questionnaire if not present
-  const [existingQv] = await db
-    .select()
-    .from(schema.questionnaireVersions)
-    .where(eq(schema.questionnaireVersions.versionLabel, 'FRAME v1.0'))
-    .limit(1);
-
-  let qvId = existingQv?.id;
-  if (!qvId) {
-    const [qv] = await db
-      .insert(schema.questionnaireVersions)
-      .values({
-        versionLabel: 'FRAME v1.0',
-        status: 'published',
-        notes: 'Initial FRAME v1.0 specification (Ian Loe, Tactics Solutions, CC BY-NC 4.0).',
-        maturityLevelsJson: FRAME_MATURITY_LEVELS,
-        scoringConfigJson: DEFAULT_SCORING_CONFIG,
-        publishedAt: new Date()
-      })
-      .returning();
-    qvId = qv.id;
-
-    for (const dim of FRAME_V1_DIMENSIONS) {
-      const [insertedDim] = await db
-        .insert(schema.dimensions)
-        .values({
-          questionnaireVersionId: qvId,
-          code: dim.code,
-          name: dim.name,
-          description: dim.description,
-          orderIndex: dim.orderIndex,
-          levelDescriptorsJson: dim.levelDescriptors
-        })
-        .returning();
-
-      for (let i = 0; i < dim.questions.length; i++) {
-        const q = dim.questions[i];
-        await db.insert(schema.questions).values({
-          dimensionId: insertedDim.id,
-          code: q.code,
-          text: q.text,
-          guidance: q.guidance,
-          helpText: q.helpText,
-          evidenceExpectations: q.evidenceExpectations,
-          weight: q.weight,
-          answerType: q.answerType,
-          applicabilityCondition: q.applicabilityCondition ?? null,
-          orderIndex: i + 1
-        });
-      }
-    }
-    await writeAuditLog({
-      actorRole: 'system',
-      action: 'questionnaire.seed',
-      entityType: 'questionnaire_version',
-      entityId: qvId,
-      afterJson: { versionLabel: 'FRAME v1.0' }
-    });
-  }
+  // 2. Seed FRAME v1.0 and FRAME v1.1 questionnaires if not present
+  const qvId = await ensureQuestionnaireVersion(
+    'FRAME v1.0',
+    'Initial FRAME v1.0 specification (Ian Loe, Tactics Solutions, CC BY-NC 4.0).',
+    FRAME_V1_DIMENSIONS
+  );
+  await ensureQuestionnaireVersion(
+    'FRAME v1.1',
+    'FRAME v1.1 specification with 58 deployment indicators across proportionality, agentic authority, economics/oversight quality, and incident/retirement governance (CC BY-NC 4.0).',
+    FRAME_V1_1_DIMENSIONS
+  );
 
   // 3. First-run Admin bootstrap
   const [existingAdmin] = await db

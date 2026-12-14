@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { Plus, Copy, CheckSquare, ExternalLink, FileDown, Sparkles } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Plus, Copy, CheckSquare, ExternalLink, FileDown, Sparkles, Trash2 } from 'lucide-react';
 import { apiFetch, ApiError, downloadFile } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatDate } from '../lib/date';
@@ -62,8 +62,10 @@ interface SystemDetailData {
 export function SystemDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { session, openStepUp } = useAuth();
   const canEdit = session?.user.role === 'admin' || session?.user.role === 'user';
+  const isAdmin = session?.user.role === 'admin';
 
   const [showNewAssessment, setShowNewAssessment] = useState(false);
   const [newTitle, setNewTitle] = useState('');
@@ -84,6 +86,9 @@ export function SystemDetailPage() {
   const [editDept, setEditDept] = useState('');
   const [editRisk, setEditRisk] = useState('');
   const [editStage, setEditStage] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [editError, setEditError] = useState('');
   const [aiFocusPrompt, setAiFocusPrompt] = useState('');
   const [aiInsightResult, setAiInsightResult] = useState<{
     provider: string;
@@ -168,6 +173,26 @@ export function SystemDetailPage() {
     }
   };
 
+  const handleDeleteSystem = async () => {
+    setEditError('');
+    setDeleteBusy(true);
+    try {
+      await apiFetch(`/api/ai-systems/${sys.id}`, { method: 'DELETE' });
+      await queryClient.invalidateQueries({ queryKey: ['ai-systems'] });
+      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      setShowEditSys(false);
+      navigate('/systems');
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'STEP_UP_REQUIRED') {
+        openStepUp(() => void handleDeleteSystem());
+      } else {
+        setEditError((err as Error).message || 'Failed to delete AI system');
+      }
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -200,6 +225,8 @@ export function SystemDetailPage() {
                   setEditDept(sys.department ?? '');
                   setEditRisk(sys.riskTier);
                   setEditStage(sys.lifecycleStage);
+                  setConfirmDelete(false);
+                  setEditError('');
                   setShowEditSys(true);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900"
@@ -413,7 +440,27 @@ export function SystemDetailPage() {
         <div className="mt-4 space-y-4">
           {data.checklists.map((run) => {
             const doneCount = run.itemsJson.filter((i) => i.status !== 'pending').length;
-            return (
+            const handleDeleteSystem = async () => {
+    setEditError('');
+    setDeleteBusy(true);
+    try {
+      await apiFetch(`/api/ai-systems/${sys.id}`, { method: 'DELETE' });
+      await queryClient.invalidateQueries({ queryKey: ['ai-systems'] });
+      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      setShowEditSys(false);
+      navigate('/systems');
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'STEP_UP_REQUIRED') {
+        openStepUp(() => void handleDeleteSystem());
+      } else {
+        setEditError((err as Error).message || 'Failed to delete AI system');
+      }
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  return (
               <div key={run.id} className="rounded-lg border border-slate-200 p-4 dark:border-slate-800">
                 <div className="flex items-center justify-between">
                   <h3 className="font-semibold">{run.title}</h3>
@@ -537,20 +584,67 @@ export function SystemDetailPage() {
                   </select>
                 </div>
               </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowEditSys(false)}
-                  className="rounded-lg border border-slate-300 px-4 py-2 text-sm dark:border-slate-700"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-[#1e3a5f] px-4 py-2 text-sm font-semibold text-white hover:bg-[#162d4a]"
-                >
-                  Save Changes
-                </button>
+              {editError && (
+                <p className="rounded-lg bg-red-50 p-2.5 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300">
+                  {editError}
+                </p>
+              )}
+              {isAdmin && confirmDelete && (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+                  <p className="font-semibold">
+                    Delete &ldquo;{sys.name}&rdquo;?
+                  </p>
+                  <p className="mt-1">
+                    This archives the AI system and removes it from active registers. Existing audit logs are preserved.
+                  </p>
+                  <div className="mt-2.5 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={deleteBusy}
+                      onClick={() => void handleDeleteSystem()}
+                      className="rounded-lg bg-red-600 px-3 py-1.5 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      {deleteBusy ? 'Deleting...' : 'Confirm Delete'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleteBusy}
+                      onClick={() => setConfirmDelete(false)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      Keep System
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2 pt-2">
+                {isAdmin && !confirmDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Delete System
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowEditSys(false)}
+                    className="rounded-lg border border-slate-300 px-4 py-2 text-sm dark:border-slate-700"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#1e3a5f] px-4 py-2 text-sm font-semibold text-white hover:bg-[#162d4a]"
+                  >
+                    Save Changes
+                  </button>
+                </div>
               </div>
             </form>
           </div>

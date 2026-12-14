@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ShieldCheck, UserPlus, Building2, FileText, Lock, Activity, Sparkles } from 'lucide-react';
+import { ShieldCheck, UserPlus, Building2, FileText, Lock, Activity, Sparkles, ChevronDown, ChevronRight } from 'lucide-react';
 import { apiFetch, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatDateTime } from '../lib/date';
@@ -12,6 +12,7 @@ export function AdminPage() {
     'users' | 'orgs' | 'matrix' | 'questionnaires' | 'security' | 'ai_insights' | 'health'
   >('users');
   const [viewAsRole, setViewAsRole] = useState<Role>('admin');
+  const [expandedQvId, setExpandedQvId] = useState<string | null>(null);
 
   // AI Insights Admin state
   const [aiEnabled, setAiEnabled] = useState(false);
@@ -112,6 +113,29 @@ export function AdminPage() {
     queryKey: ['questionnaires'],
     queryFn: () => apiFetch('/api/questionnaires'),
     enabled: tab === 'questionnaires'
+  });
+
+  const { data: qvDetailData, isFetching: qvDetailLoading } = useQuery<{
+    id: string;
+    versionLabel: string;
+    dimensions: Array<{
+      id: string;
+      code: string;
+      name: string;
+      description: string;
+      questions: Array<{
+        id: string;
+        code: string;
+        text: string;
+        guidance: string;
+        weight: number;
+        applicabilityCondition: string | null;
+      }>;
+    }>;
+  }>({
+    queryKey: ['questionnaire-detail', expandedQvId],
+    queryFn: () => apiFetch(`/api/questionnaires/${expandedQvId}`),
+    enabled: tab === 'questionnaires' && Boolean(expandedQvId)
   });
 
   const { data: policyData, refetch: refetchPolicy } = useQuery<{
@@ -929,40 +953,139 @@ export function AdminPage() {
       {tab === 'questionnaires' && (
         <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <h2 className="text-lg font-semibold">FRAME Questionnaire Versions</h2>
+          <p className="mt-1 text-xs text-slate-500">
+            Click a questionnaire version to expand and inspect its dimensions and indicators.
+          </p>
           <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
-            {(qvData?.questionnaires ?? []).map((q) => (
-              <div key={q.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
-                <div>
-                  <p className="font-semibold">
-                    {q.versionLabel}{' '}
-                    <span className="ml-2 rounded bg-slate-100 px-2 py-0.5 text-xs uppercase dark:bg-slate-800">
-                      {q.status}
-                    </span>
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    {q.notes} | Created {formatDateTime(q.createdAt)}
-                  </p>
-                </div>
-                <div className="flex gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => handleCloneQv(q.id)}
-                    className="rounded border border-slate-300 px-3 py-1.5 dark:border-slate-700"
+            {(qvData?.questionnaires ?? []).map((q) => {
+              const isExpanded = expandedQvId === q.id;
+              const detail = qvDetailData?.id === q.id ? qvDetailData : null;
+              return (
+                <div key={q.id} className="py-3 text-sm">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={isExpanded}
+                    onClick={() => setExpandedQvId(isExpanded ? null : q.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setExpandedQvId(isExpanded ? null : q.id);
+                      }
+                    }}
+                    className="flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-lg p-2 transition hover:bg-slate-50 dark:hover:bg-slate-800/50"
                   >
-                    Clone to Draft
-                  </button>
-                  {q.status === 'draft' && (
-                    <button
-                      type="button"
-                      onClick={() => handlePublishQv(q.id)}
-                      className="rounded bg-[#1e3a5f] px-3 py-1.5 font-medium text-white"
-                    >
-                      Publish
-                    </button>
+                    <div className="flex items-start gap-2">
+                      {isExpanded ? (
+                        <ChevronDown className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+                      ) : (
+                        <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+                      )}
+                      <div>
+                        <p className="font-semibold">
+                          {q.versionLabel}{' '}
+                          <span className="ml-2 rounded bg-slate-100 px-2 py-0.5 text-xs uppercase dark:bg-slate-800">
+                            {q.status}
+                          </span>
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          {q.notes} | Created {formatDateTime(q.createdAt)}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleCloneQv(q.id);
+                        }}
+                        className="rounded border border-slate-300 px-3 py-1.5 dark:border-slate-700"
+                      >
+                        Clone to Draft
+                      </button>
+                      {q.status === 'draft' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handlePublishQv(q.id);
+                          }}
+                          className="rounded bg-[#1e3a5f] px-3 py-1.5 font-medium text-white"
+                        >
+                          Publish
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="mt-3 space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-800/40">
+                      {qvDetailLoading && !detail ? (
+                        <p className="text-xs text-slate-500">Loading questionnaire indicators...</p>
+                      ) : detail ? (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                            <span>
+                              {detail.dimensions.length} dimensions ·{' '}
+                              {detail.dimensions.reduce((sum, d) => sum + d.questions.length, 0)}{' '}
+                              indicators total
+                            </span>
+                          </div>
+                          {detail.dimensions.map((dim) => (
+                            <div
+                              key={dim.id}
+                              className="rounded-lg border border-slate-200 bg-white p-3.5 dark:border-slate-700 dark:bg-slate-900"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <h3 className="font-semibold text-[#1e3a5f] dark:text-blue-300">
+                                  {dim.name} ({dim.code})
+                                </h3>
+                                <span className="text-xs text-slate-500">
+                                  {dim.questions.length} indicators
+                                </span>
+                              </div>
+                              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                                {dim.description}
+                              </p>
+                              <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+                                {dim.questions.map((item) => (
+                                  <div key={item.id} className="py-2 text-xs">
+                                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                      <p className="font-medium">
+                                        <span className="mr-1.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 font-bold text-[#1e3a5f] dark:bg-teal-950 dark:text-blue-300">
+                                          {item.code}
+                                        </span>
+                                        {item.text}
+                                      </p>
+                                      <span className="text-[11px] text-slate-500">
+                                        Weight: {item.weight}
+                                      </span>
+                                    </div>
+                                    {item.guidance && (
+                                      <p className="mt-1 text-slate-500 dark:text-slate-400">
+                                        {item.guidance}
+                                      </p>
+                                    )}
+                                    {item.applicabilityCondition && (
+                                      <p className="mt-0.5 text-[11px] italic text-amber-700 dark:text-amber-400">
+                                        Applies: {item.applicabilityCondition}
+                                      </p>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </>
+                      ) : (
+                        <p className="text-xs text-red-600">Failed to load questionnaire details.</p>
+                      )}
+                    </div>
                   )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
